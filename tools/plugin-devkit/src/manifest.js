@@ -143,6 +143,12 @@ export function validateManifestShape(manifest, report = new Report()) {
   optionalString(manifest, report, 'author');
   optionalString(manifest, report, 'description');
   optionalString(manifest, report, 'entry');
+  const scriptType = manifest.scriptType ?? 'script';
+  if (!['script', 'module'].includes(scriptType)) report.error('scriptType must be script or module');
+  if (scriptType === 'module') {
+    if (minHostApiVersion < 5) report.error('ES modules require minHostApiVersion >= 5');
+    if (manifest.includeDirs?.length) report.error('ES modules use import instead of includeDirs');
+  }
   optionalNullableString(manifest, report, 'icon');
 
   validateStringArray(manifest, report, 'includeDirs');
@@ -158,8 +164,9 @@ export function validateManifestShape(manifest, report = new Report()) {
 
 async function validateFiles(root, manifest, report) {
   const entry = normalizeRelativePath(manifest.entry ?? 'source.js');
-  if (!entry || !entry.endsWith('.js')) {
-    report.error('entry must be a safe relative .js path', manifest.entry ?? 'source.js');
+  const extension = manifest.scriptType === 'module' ? /\.(js|mjs)$/i : /\.js$/i;
+  if (!entry || !extension.test(entry)) {
+    report.error('entry must be a safe relative JavaScript path', manifest.entry ?? 'source.js');
   } else {
     const entryPath = path.resolve(root, entry);
     if (!isInside(root, entryPath)) {

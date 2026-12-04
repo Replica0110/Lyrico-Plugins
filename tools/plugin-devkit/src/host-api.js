@@ -17,6 +17,7 @@ export function createHostApi(options = {}) {
   const runtimeInfo = {
     pluginApiVersion: PLUGIN_PROTOCOL_VERSION,
     hostApiVersion: PLATFORM_API_VERSION,
+    supportedScriptTypes: ['script', 'module'],
     engine: 'node-vm',
     engineVersion: process.version,
     supportedHostApis: [

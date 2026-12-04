@@ -6,6 +6,9 @@ import { loadManifest } from './manifest.js';
 export async function loadPlugin(pluginRoot) {
   const root = path.resolve(pluginRoot);
   const manifest = await loadManifest(root);
+  if (manifest.scriptType === 'module') {
+    return { root, manifest, files: [manifest.entry ?? 'source.js'], script: null };
+  }
   const scriptParts = [];
   const files = [];
 

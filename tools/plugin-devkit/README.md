@@ -1,6 +1,6 @@
 # Lyrico Plugin Devkit
 
-当前校验范围为插件协议 API1–5、Host API1–4。API5 对应歌词载荷扩展（逐词音译、TTML 元数据与 Ruby）；国际化属于 Host API4。
+当前校验范围为插件协议 API1–5、Host API1–5。API5 对应歌词载荷扩展（逐词音译、TTML 元数据与 Ruby）；国际化属于 Host API4，ESM 执行格式属于 Host API5。
 
 桌面端插件调试验证工具，用于在开发机上验证 Lyrico 搜索源插件。
 
@@ -48,7 +48,7 @@ lyrico-plugin validate ./my-plugin
 - 运行结果中的 `fields` 是否只使用宿主标准字段
 - `internal` 是否满足数量和大小限制
 
-API 版本按向下兼容规则校验：当前插件协议版本 5 接受 `apiVersion` 1、2、3、4、5；`Platform` 宿主 API 版本为 4，插件的 `minHostApiVersion` 不得高于 4。
+API 版本按向下兼容规则校验：当前插件协议版本 5 接受 `apiVersion` 1、2、3、4、5；`Platform` 宿主 API 版本为 5，插件的 `minHostApiVersion` 不得高于 5。
 
 `configFields` 支持 `text`、`password`、`number`、`switch`、`dropdown`、`textarea` 和只展示说明、不写入运行时配置的 `markdown` 类型。
 
@@ -63,6 +63,14 @@ lyrico-plugin inspect ./my-plugin
 包括插件信息、能力、配置项和脚本加载顺序。
 
 ### test
+
+ESM 插件使用 Node 的 VM 模块接口，运行时需加 `--experimental-vm-modules`：
+
+```bash
+node --experimental-vm-modules tools/plugin-devkit/src/cli.js test ./qq searchSongs --keyword "晴天"
+```
+
+ESM 使用入口具名导出和包内相对导入，不拼接 `includeDirs`。桌面工具使用 Node 引擎，不能替代 Android QuickJS 的超时、取消和微任务预算验证。
 
 执行插件函数：
 

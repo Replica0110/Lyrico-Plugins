@@ -12,7 +12,7 @@
     "validate": "node ./src/cli.js validate",
     "inspect": "node ./src/cli.js inspect",
     "test": "node ./src/cli.js test",
-    "test:unit": "node --test",
+    "test:unit": "node --experimental-vm-modules --test",
     "pack": "node ./src/cli.js pack"
   },
   "engines": {

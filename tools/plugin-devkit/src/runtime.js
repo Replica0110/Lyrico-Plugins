@@ -1,6 +1,7 @@
 import vm from 'node:vm';
 import { createHostApi } from './host-api.js';
 import { loadStrings } from './i18n.js';
+import { loadModuleEntry } from './modules.js';
 
 export async function createRuntime(plugin, options = {}) {
   const host = createHostApi({ echoLogs: options.echoLogs });
@@ -26,21 +27,26 @@ export async function createRuntime(plugin, options = {}) {
     name: `LyricoPlugin:${plugin.manifest.id}`
   });
 
-  vm.runInContext(plugin.script, context, {
-    filename: plugin.manifest.entry ?? 'source.js',
-    timeout: Number(options.loadTimeoutMs ?? 15000)
-  });
+  const namespace = plugin.manifest.scriptType === 'module'
+    ? await loadModuleEntry(plugin, context, Number(options.loadTimeoutMs ?? 15000))
+    : null;
+  if (!namespace) {
+    vm.runInContext(plugin.script, context, {
+      filename: plugin.manifest.entry ?? 'source.js',
+      timeout: Number(options.loadTimeoutMs ?? 15000)
+    });
+  }
 
   return {
     host,
     context,
     async call(functionName, request) {
-      const fn = context[functionName];
+      const fn = namespace ? namespace[functionName] : context[functionName];
       if (typeof fn !== 'function') {
         throw new Error(`Plugin function ${functionName} is not defined`);
       }
       const startedAt = performance.now();
-      const raw = await fn.call(context, request);
+      const raw = await fn.call(namespace ? undefined : context, request);
       const durationMs = Math.round(performance.now() - startedAt);
       const serialized = raw === undefined ? 'null' : JSON.stringify(raw);
       return {

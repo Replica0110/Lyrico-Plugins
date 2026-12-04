@@ -36,6 +36,7 @@ for (const plugin of plugins) {
     await copyDir(plugin.root, path.join(importableOutDir, rel));
   }
   await run('node', [
+    '--experimental-vm-modules',
     devkit,
     'test',
     plugin.root,
