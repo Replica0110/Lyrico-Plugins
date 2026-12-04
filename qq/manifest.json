@@ -1,14 +1,12 @@
 {
   "id": "com.qqmusic.source",
   "name": "@plugin.name",
-  "versionCode": 12,
-  "versionName": "0.5.1",
+  "versionCode": 13,
+  "versionName": "0.6.0",
   "author": "Replica0110",
   "description": "@plugin.description",
   "apiVersion": 5,
-  "includeDirs": [
-    "lib"
-  ],
+  "scriptType": "module",
   "icon": "icon.png",
   "entry": "source.js",
   "capabilities": [
@@ -54,7 +52,7 @@
       "defaultValue": "true"
     }
   ],
-  "minHostApiVersion": 4,
+  "minHostApiVersion": 5,
   "i18n": {
     "defaultLocale": "en",
     "resources": {

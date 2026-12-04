@@ -1,3 +1,6 @@
+import { postMusicu, postMusicuDesktop, getWebSearch, randomSearchId } from "./lib/01_musicu.js";
+import { enrichMetadata } from "./lib/02_metadata.js";
+
 const QRC_KEY = "!@#)(*$%123ZXC!@!@#)(NHL";
 const SBOX = [
   [14,4,13,1,2,15,11,8,3,10,6,12,5,9,0,7,0,15,7,4,14,2,13,1,10,6,12,11,9,5,3,8,4,1,14,8,13,6,2,11,15,12,9,7,3,10,5,0,15,12,8,2,4,9,1,7,5,11,3,14,10,0,6,13],
@@ -123,7 +126,7 @@ function normalizeWebSong(item) {
   };
 }
 
-function searchSongs(request) {
+export function searchSongs(request) {
   const startedAt = Date.now();
   const page = Number(request.page || 1);
   const pageSize = Number(request.pageSize || 20);
@@ -185,7 +188,7 @@ function searchSongs(request) {
   return [];
 }
 
-function searchCovers(request) {
+export function searchCovers(request) {
   return searchSongs({
     keyword: request.keyword,
     page: request.page || 1,
@@ -581,7 +584,7 @@ function getLyricsForSong(request, song) {
   };
 }
 
-function getLyrics(request) {
+export function getLyrics(request) {
   const requestedSong = request.song || {};
   const songs = requestedSong.id && requestedSong.id !== "local-song"
     ? [requestedSong]

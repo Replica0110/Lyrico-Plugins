@@ -1,3 +1,5 @@
+import { QQ_DESKTOP_COMM, QQ_MUSICU_DESKTOP_URL } from "./01_musicu.js";
+
 // 补全只消费结构化详情；三个插件单独打包，因此各自包含此工具。
 const Metadata = {
   prefix: "qq.metadata.v1.",
@@ -71,7 +73,7 @@ const Metadata = {
   }
 };
 
-function enrichMetadata(songs, request, startedAt) {
+export function enrichMetadata(songs, request, startedAt) {
   if (!Metadata.enabled(request)) return songs;
   const songKey = song => (song.internal || {}).songMid || "";
   const albumKey = song => (song.internal || {}).albumMid || "";
