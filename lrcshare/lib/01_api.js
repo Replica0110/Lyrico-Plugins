@@ -1,5 +1,5 @@
 // LrcShare API 通信层：需携带 X-API-Key，并先调 /catalog 换取 session_token 才能访问其他端点
-var LrcShare = LrcShare || {};
+export const LrcShare = {};
 
 LrcShare.BASE_URL = "https://api.lrcshare.com/v1";
 // ⚠️ 官方插件内置 API Key：需替换为后台签发的真实 Key（格式 ls_xxx）。

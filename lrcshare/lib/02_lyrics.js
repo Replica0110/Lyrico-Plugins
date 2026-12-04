@@ -1,8 +1,6 @@
 // LRC 解析：API 返回的 lrc 为标准时间轴歌词，
 // 末尾附带的「本歌词来自于:xxx@lrcshare.com」署名行无时间戳，自动跳过
-var LrcShare = LrcShare || {};
-
-LrcShare.parseLrc = function (lrcText) {
+export function parseLrc(lrcText) {
   if (!lrcText || typeof lrcText !== "string") return [];
 
   var lines = lrcText.split("\n");
@@ -28,4 +26,4 @@ LrcShare.parseLrc = function (lrcText) {
   }
 
   return result;
-};
+}
