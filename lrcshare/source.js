@@ -3,6 +3,9 @@
 // 流程：searchSongs 拿列表（可逐首补全元数据）→ getLyrics 解析 LRC
 // 省请求：先拉全库目录快照（24h 缓存）做本地负向预过滤，库里没有的歌 0 请求直接返回空
 
+import { LrcShare } from "./lib/01_api.js";
+import { parseLrc } from "./lib/02_lyrics.js";
+
 /** 调 /v1/search?type=song，返回原始 items */
 function searchApiSongs(keyword, page, pageSize, config) {
   var offset = (Math.max(1, page) - 1) * pageSize;
@@ -171,7 +174,7 @@ function catalogAllows(config, keyword, title, artist) {
   return false;
 }
 
-function searchSongs(request) {
+export function searchSongs(request) {
   try {
     var config = LrcShare.getConfig(request);
     var keyword = String(request.keyword || "").trim();
@@ -443,7 +446,7 @@ function getLyricsForSong(request, song) {
     }
   }
 
-  var original = LrcShare.parseLrc(lrcText);
+  var original = parseLrc(lrcText);
   if (original.length === 0) return null;
 
   return {
@@ -455,7 +458,7 @@ function getLyricsForSong(request, song) {
   };
 }
 
-function getLyrics(request) {
+export function getLyrics(request) {
   var requestedSong = request.song || {};
   var songs = requestedSong.id && requestedSong.id !== "local-song"
     ? [requestedSong]
@@ -474,7 +477,7 @@ function getLyrics(request) {
     });
 }
 
-function searchCovers(request) {
+export function searchCovers(request) {
   // 封面搜索只需摘要，跳过详情补全。
   // Lyrico searchCovers 有两种入口：song 模式带 request.song（结构化 title/artist/album，
   // 批量打标场景）优先精确查询；keyword 模式（用户手输）走 keyword 模糊逻辑
