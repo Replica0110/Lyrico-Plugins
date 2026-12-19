@@ -49,7 +49,7 @@ const Metadata = {
   },
   run(startedAt, fetch) {
     if (this.get("cooldown")) return null;
-    const remaining = startedAt + 11000 - Date.now();
+    const remaining = startedAt + 11500 - Date.now();
     if (remaining < 600) return null;
     const connectTimeoutMs = Math.min(1200, Math.floor(remaining / 3));
     const options = {
@@ -60,7 +60,7 @@ const Metadata = {
       return fetch(options);
     } catch (error) {
       this.set("cooldown", true, 2 * 60 * 1000);
-      Platform.log.warn("Metadata", String(error && error.message ? error.message : error));
+      Platform.log.warn("Metadata", sanitizeErrorMessage(error));
       return null;
     }
   }
