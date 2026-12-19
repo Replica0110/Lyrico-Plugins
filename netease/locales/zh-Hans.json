@@ -12,5 +12,8 @@
   "warn.eapiSearchFallback": "EAPI 搜索失败，回退到 cloudsearch：%1$s",
   "error.lyricsCandidate": "歌曲 %1$s 的歌词候选获取失败：%2$s",
   "config.metadata_details.title": "补全元数据",
-  "config.metadata_details.summary": "补全专辑艺术家"
+  "config.metadata_details.summary": "补全专辑艺术家",
+  "group.network": "网络与鉴权",
+  "config.cookie.title": "MUSIC_U / Cookie（可选）",
+  "config.cookie.summary": "可选填写 MUSIC_U 值或完整 Cookie，用于绕过匿名接口风控"
 }
