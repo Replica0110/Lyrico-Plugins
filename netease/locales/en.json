@@ -12,5 +12,8 @@
   "warn.eapiSearchFallback": "EAPI search failed, falling back to cloud search: %1$s",
   "error.lyricsCandidate": "Lyrics candidate %1$s failed: %2$s",
   "config.metadata_details.title": "Metadata enrichment",
-  "config.metadata_details.summary": "Fetch album artists"
+  "config.metadata_details.summary": "Fetch album artists",
+  "group.network": "Network & Auth",
+  "config.cookie.title": "MUSIC_U / Cookie (Optional)",
+  "config.cookie.summary": "Optional MUSIC_U value or full Cookie string to bypass anonymous risk control"
 }
