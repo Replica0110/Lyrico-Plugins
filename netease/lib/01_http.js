@@ -1,19 +1,24 @@
+const APP_VER = "3.1.17.204416";
 const USER_AGENT =
-  "Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Safari/537.36 Chrome/91.0.4472.164 NeteaseMusicDesktop/3.1.3.203419";
+  "Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Safari/537.36 Chrome/91.0.4472.164 NeteaseMusicDesktop/" +
+  APP_VER;
 
 const AES_163_KEY = "#14ljk_!\\]&0U<'(";
 const EAPI_KEY = "e82ckenh8dichen8";
-const APP_VER = "3.1.3.203419";
 const DEVICEID_XOR_KEY = "3go8&$8*3*3h0k(2)2";
-const NE_CACHE_KEY = "netease.anonymous.session";
+const NE_CACHE_KEY = "netease.anonymous.session.v2";
 const NE_CACHE_TTL_MS = 12 * 60 * 60 * 1000;
+const EAPI_HOSTS = [
+  "https://interface.music.163.com",
+  "https://interface3.music.163.com"
+];
 
 let DEVICE_ID = randomHex(32);
 let CLIENT_SIGN = generateClientSign();
 let neInitialized = false;
 let cookieJar = {};
 let neCacheDirty = false;
-let neOsVer = "Microsoft-Windows-10--build-" + randomIntRange(20000, 30000) + "-64bit";
+let neOsVer = "Microsoft-Windows-10-Professional-build-19045-64bit";
 let neMode = randomItem([
   "MS-iCraft B760M WIFI",
   "ASUS ROG STRIX Z790",
@@ -24,10 +29,6 @@ let neMode = randomItem([
 
 function randomInt(max) {
   return Math.floor(Math.random() * max);
-}
-
-function randomIntRange(min, max) {
-  return min + randomInt(max - min);
 }
 
 function randomItem(items) {
@@ -73,6 +74,18 @@ function generateClientSign() {
   return randomMac() + "@@@" + randomUpper(8) + "@@@@@@" + randomHex(64);
 }
 
+function rotateDeviceIdentity() {
+  DEVICE_ID = randomHex(32);
+  CLIENT_SIGN = generateClientSign();
+  neMode = randomItem([
+    "MS-iCraft B760M WIFI",
+    "ASUS ROG STRIX Z790",
+    "MSI MAG B550 TOMAHAWK",
+    "ASRock X670E Taichi",
+    "GIGABYTE Z790 AORUS ELITE"
+  ]);
+}
+
 function mergeObjects(a, b) {
   const out = {};
   Object.keys(a || {}).forEach(function (key) {
@@ -82,6 +95,30 @@ function mergeObjects(a, b) {
     out[key] = b[key];
   });
   return out;
+}
+
+function parseUserCookies(request) {
+  const raw =
+    request && request.config && request.config.cookie
+      ? String(request.config.cookie).trim()
+      : "";
+  if (!raw) return {};
+
+  if (raw.indexOf("=") === -1) {
+    return { MUSIC_U: raw };
+  }
+
+  const parsed = {};
+  raw.split(";").forEach(function (part) {
+    const idx = part.indexOf("=");
+    if (idx <= 0) return;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (key && val) {
+      parsed[key] = val;
+    }
+  });
+  return parsed;
 }
 
 function cookieString(extraCookies) {
@@ -136,26 +173,33 @@ function setCookieFromHeaders(headers) {
 }
 
 function hasHostCache() {
-  return Platform.cache && typeof Platform.cache.get === "function" && typeof Platform.cache.set === "function";
+  return (
+    Platform.cache &&
+    typeof Platform.cache.get === "function" &&
+    typeof Platform.cache.set === "function"
+  );
+}
+
+function hasUsableSessionCookies(cookies) {
+  if (!cookies) return false;
+  return Boolean(cookies.MUSIC_A || cookies.MUSIC_U || cookies.NMTID);
 }
 
 function loadNeCache() {
   if (!hasHostCache()) {
-    Platform.log.warn("NE", "Host cache API unavailable; anonymous login will not persist");
     return false;
   }
 
   const text = Platform.cache.get(NE_CACHE_KEY);
   if (!text) {
-    Platform.log.debug("NE", "Anonymous session cache miss");
     return false;
   }
 
   try {
     const state = JSON.parse(text);
     const cookies = state && state.cookies ? state.cookies : {};
-    if (!cookies || Object.keys(cookies).length === 0) {
-      Platform.log.warn("NE", "Anonymous session cache has no cookies; ignoring");
+    if (!hasUsableSessionCookies(cookies)) {
+      Platform.cache.remove(NE_CACHE_KEY);
       return false;
     }
 
@@ -171,7 +215,7 @@ function loadNeCache() {
       }
     });
 
-    return Object.keys(cookieJar).length > 0;
+    return hasUsableSessionCookies(cookieJar);
   } catch (e) {
     Platform.log.warn(
       "NE",
@@ -184,6 +228,7 @@ function loadNeCache() {
 
 function saveNeCache() {
   if (!hasHostCache()) return;
+  if (!hasUsableSessionCookies(cookieJar)) return;
 
   Platform.cache.set(
     NE_CACHE_KEY,
@@ -197,33 +242,21 @@ function saveNeCache() {
     NE_CACHE_TTL_MS
   );
   neCacheDirty = false;
-  Platform.log.debug(
-    "NE",
-    "Anonymous session cache saved ttlMs=" +
-      String(NE_CACHE_TTL_MS) +
-      ", cookies=" +
-      Object.keys(cookieJar || {}).join(",")
-  );
 }
 
 function clearNeCache() {
+  neInitialized = false;
+  cookieJar = {};
+  neCacheDirty = false;
   if (Platform.cache && typeof Platform.cache.remove === "function") {
     Platform.cache.remove(NE_CACHE_KEY);
-    neCacheDirty = false;
-    Platform.log.debug("NE", "Anonymous session cache cleared");
   }
 }
 
-/*
- * UTF-8 编码。
- * 这里不能把 XOR 后的字符串丢给宿主 md5(text)，因为字符串里可能有 NUL / 控制字符。
- */
 function utf8Bytes(str) {
   const bytes = [];
-
   for (let i = 0; i < str.length; i++) {
     let code = str.charCodeAt(i);
-
     if (code >= 0xd800 && code <= 0xdbff && i + 1 < str.length) {
       const next = str.charCodeAt(i + 1);
       if (next >= 0xdc00 && next <= 0xdfff) {
@@ -231,14 +264,10 @@ function utf8Bytes(str) {
         i++;
       }
     }
-
     if (code <= 0x7f) {
       bytes.push(code);
     } else if (code <= 0x7ff) {
-      bytes.push(
-        0xc0 | (code >> 6),
-        0x80 | (code & 0x3f)
-      );
+      bytes.push(0xc0 | (code >> 6), 0x80 | (code & 0x3f));
     } else if (code <= 0xffff) {
       bytes.push(
         0xe0 | (code >> 12),
@@ -254,27 +283,22 @@ function utf8Bytes(str) {
       );
     }
   }
-
   return bytes;
 }
 
 function base64EncodeBytes(bytes) {
   const table = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
   let out = "";
-
   for (let i = 0; i < bytes.length; i += 3) {
     const b0 = bytes[i] & 0xff;
     const b1 = i + 1 < bytes.length ? bytes[i + 1] & 0xff : 0;
     const b2 = i + 2 < bytes.length ? bytes[i + 2] & 0xff : 0;
-
     const triple = (b0 << 16) | (b1 << 8) | b2;
-
     out += table[(triple >> 18) & 0x3f];
     out += table[(triple >> 12) & 0x3f];
     out += i + 1 < bytes.length ? table[(triple >> 6) & 0x3f] : "=";
     out += i + 2 < bytes.length ? table[triple & 0x3f] : "=";
   }
-
   return out;
 }
 
@@ -289,7 +313,6 @@ function md5Bytes(inputBytes) {
     4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
     6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21
   ];
-
   const k = [
     0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee,
     0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
@@ -311,23 +334,15 @@ function md5Bytes(inputBytes) {
 
   const bytes = inputBytes.slice();
   const bitLength = bytes.length * 8;
-
   bytes.push(0x80);
-
-  while ((bytes.length % 64) !== 56) {
+  while (bytes.length % 64 !== 56) {
     bytes.push(0);
   }
 
-  let lengthLow = bitLength >>> 0;
-  let lengthHigh = Math.floor(bitLength / 4294967296) >>> 0;
-
-  for (let i = 0; i < 4; i++) {
-    bytes.push((lengthLow >>> (8 * i)) & 0xff);
-  }
-
-  for (let i = 0; i < 4; i++) {
-    bytes.push((lengthHigh >>> (8 * i)) & 0xff);
-  }
+  const lengthLow = bitLength >>> 0;
+  const lengthHigh = Math.floor(bitLength / 4294967296) >>> 0;
+  for (let i = 0; i < 4; i++) bytes.push((lengthLow >>> (8 * i)) & 0xff);
+  for (let i = 0; i < 4; i++) bytes.push((lengthHigh >>> (8 * i)) & 0xff);
 
   let a0 = 0x67452301;
   let b0 = 0xefcdab89;
@@ -336,15 +351,14 @@ function md5Bytes(inputBytes) {
 
   for (let offset = 0; offset < bytes.length; offset += 64) {
     const m = [];
-
     for (let i = 0; i < 16; i++) {
       const j = offset + i * 4;
       m[i] =
-        (bytes[j] & 0xff) |
-        ((bytes[j + 1] & 0xff) << 8) |
-        ((bytes[j + 2] & 0xff) << 16) |
-        ((bytes[j + 3] & 0xff) << 24);
-      m[i] >>>= 0;
+        ((bytes[j] & 0xff) |
+          ((bytes[j + 1] & 0xff) << 8) |
+          ((bytes[j + 2] & 0xff) << 16) |
+          ((bytes[j + 3] & 0xff) << 24)) >>>
+        0;
     }
 
     let a = a0;
@@ -355,25 +369,23 @@ function md5Bytes(inputBytes) {
     for (let i = 0; i < 64; i++) {
       let f;
       let g;
-
       if (i < 16) {
-        f = ((b & c) | ((~b) & d)) >>> 0;
+        f = ((b & c) | (~b & d)) >>> 0;
         g = i;
       } else if (i < 32) {
-        f = ((d & b) | ((~d) & c)) >>> 0;
+        f = ((d & b) | (~d & c)) >>> 0;
         g = (5 * i + 1) % 16;
       } else if (i < 48) {
         f = (b ^ c ^ d) >>> 0;
         g = (3 * i + 5) % 16;
       } else {
-        f = (c ^ (b | (~d))) >>> 0;
+        f = (c ^ (b | ~d)) >>> 0;
         g = (7 * i) % 16;
       }
 
       const temp = d;
       d = c;
       c = b;
-
       const sum = (a + f + k[i] + m[g]) >>> 0;
       b = (b + leftRotate(sum, s[i])) >>> 0;
       a = temp;
@@ -386,38 +398,25 @@ function md5Bytes(inputBytes) {
   }
 
   const digest = [];
-
   [a0, b0, c0, d0].forEach(function (word) {
     digest.push(word & 0xff);
     digest.push((word >>> 8) & 0xff);
     digest.push((word >>> 16) & 0xff);
     digest.push((word >>> 24) & 0xff);
   });
-
   return digest;
-}
-
-function md5HexFromBytes(bytes) {
-  return md5Bytes(bytes)
-    .map(function (b) {
-      return (b & 0xff).toString(16).padStart(2, "0");
-    })
-    .join("");
 }
 
 function getAnonimousUsername(deviceId) {
   let xored = "";
-
   for (let i = 0; i < deviceId.length; i++) {
     const left = deviceId.charCodeAt(i);
     const right = DEVICEID_XOR_KEY.charCodeAt(i % DEVICEID_XOR_KEY.length);
     xored += String.fromCharCode(left ^ right);
   }
-
   const md5Digest = md5Bytes(utf8Bytes(xored));
   const base64Md5 = base64EncodeBytes(md5Digest);
   const combined = deviceId + " " + base64Md5;
-
   return base64EncodeBytes(utf8Bytes(combined));
 }
 
@@ -439,7 +438,6 @@ function buildEapiParams(path, params, encryptPath, headerCookies) {
   });
 
   finalParams.header = JSON.stringify(header);
-
   if (finalParams.e_r == null) {
     finalParams.e_r = true;
   }
@@ -470,12 +468,11 @@ function eapiRequestRaw(path, params, options) {
   options = options || {};
 
   if (!Platform.http || typeof Platform.http.postBytesResponse !== "function") {
-    throw new Error(
-      "Host API missing: Platform.http.postBytesResponse. " +
-        "Update QuickJsRuntime.HOST_API_BOOTSTRAP and QuickJsHostApi."
-    );
+    throw new Error("Host API missing: Platform.http.postBytesResponse");
   }
 
+  const baseHost = options.host || EAPI_HOSTS[0];
+  const hostHeader = baseHost.replace(/^https?:\/\//, "");
   const headerCookies = options.headerCookies || options.cookies || {};
 
   const encryptedHex = buildEapiParams(
@@ -487,22 +484,18 @@ function eapiRequestRaw(path, params, options) {
 
   const formBody = "params=" + encryptedHex;
 
-  const response = Platform.http.postBytesResponse(
-    "https://interface.music.163.com" + path,
-    formBody,
-    {
-      contentType: "application/x-www-form-urlencoded",
-      headers: {
-        "User-Agent": USER_AGENT,
-        "Referer": "https://music.163.com/",
-        "Accept": "*/*",
-        "Host": "interface.music.163.com",
-        "Cookie": cookieString(options.cookies || {})
-      },
-      connectTimeoutMs: options.connectTimeoutMs || 8000,
-      readTimeoutMs: options.readTimeoutMs || 12000
-    }
-  );
+  const response = Platform.http.postBytesResponse(baseHost + path, formBody, {
+    contentType: "application/x-www-form-urlencoded",
+    headers: {
+      "User-Agent": USER_AGENT,
+      "Referer": "https://music.163.com/",
+      "Accept": "*/*",
+      "Host": hostHeader,
+      "Cookie": cookieString(options.cookies || {})
+    },
+    connectTimeoutMs: options.connectTimeoutMs || 3500,
+    readTimeoutMs: options.readTimeoutMs || 5000
+  });
 
   setCookieFromHeaders(response.headers);
 
@@ -511,7 +504,9 @@ function eapiRequestRaw(path, params, options) {
 
   if (!decrypted) {
     throw new Error(
-      "Empty EAPI response: path=" +
+      "Empty EAPI response: host=" +
+        hostHeader +
+        ", path=" +
         path +
         ", http=" +
         response.code +
@@ -535,129 +530,196 @@ function buildPreCookies() {
   };
 }
 
-function ensureNeInit() {
-  if (neInitialized) return;
-
-  if (loadNeCache()) {
-    neCacheDirty = false;
-    neInitialized = true;
-    Platform.log.debug(
-      "NE",
-      "Anonymous session cache hit, cookies=" + Object.keys(cookieJar).join(",")
-    );
+function ensureNeInit(forceRefresh) {
+  if (neInitialized && !forceRefresh && hasUsableSessionCookies(cookieJar)) {
     return;
   }
 
-  const preCookies = buildPreCookies();
+  if (!forceRefresh && loadNeCache()) {
+    neCacheDirty = false;
+    neInitialized = true;
+    return;
+  }
 
-  cookieJar = {};
-  Object.keys(preCookies).forEach(function (key) {
-    cookieJar[key] = preCookies[key];
-  });
-
-  const username = getAnonimousUsername(DEVICE_ID);
-
-  const raw = eapiRequestRaw(
-    "/eapi/register/anonimous",
-    {
-      username: username,
-      e_r: true
-    },
-    {
-      cookies: preCookies,
-      headerCookies: preCookies
+  let lastError = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (attempt > 0 || forceRefresh) {
+      rotateDeviceIdentity();
     }
-  );
 
-  let root;
-  try {
-    root = JSON.parse(raw);
-  } catch (e) {
-    throw new Error("NE anonymous login invalid JSON: " + raw.slice(0, 300));
+    const preCookies = buildPreCookies();
+    cookieJar = mergeObjects({}, preCookies);
+
+    const username = getAnonimousUsername(DEVICE_ID);
+    const host = EAPI_HOSTS[attempt % EAPI_HOSTS.length];
+
+    try {
+      const raw = eapiRequestRaw(
+        "/eapi/register/anonimous",
+        {
+          username: username,
+          e_r: true
+        },
+        {
+          host: host,
+          cookies: preCookies,
+          headerCookies: preCookies,
+          connectTimeoutMs: 2500,
+          readTimeoutMs: 3500
+        }
+      );
+
+      const root = JSON.parse(raw);
+      if (Number(root.code) !== 200) {
+        throw new Error(
+          "anonimous code=" +
+            String(root.code) +
+            " msg=" +
+            String(root.message || root.msg || "")
+        );
+      }
+
+      if (!cookieJar.WNMCID) {
+        cookieJar.WNMCID = randomLower(6) + "." + Date.now() + ".01.0";
+      }
+
+      neInitialized = true;
+      neCacheDirty = true;
+      saveNeCache();
+      Platform.log.debug(
+        "NE",
+        "Anonymous login ok on attempt " + String(attempt + 1) + " via " + host
+      );
+      return;
+    } catch (e) {
+      lastError = e;
+      Platform.log.warn(
+        "NE",
+        "Anonymous login attempt " +
+          String(attempt + 1) +
+          " failed: " +
+          String(e && e.message ? e.message : e)
+      );
+    }
   }
 
-  if (String(root.code) !== "200") {
-    throw new Error(
-      "NE anonymous login failed: " +
-        raw.slice(0, 300) +
-        ", usernameLength=" +
-        username.length +
-        ", username=" +
-        username +
-        ", deviceId=" +
-        DEVICE_ID +
-        ", osver=" +
-        neOsVer +
-        ", mode=" +
-        neMode
-    );
-  }
+  throw lastError || new Error("NE anonymous login failed after 3 attempts");
+}
 
-  if (!cookieJar.WNMCID) {
-    cookieJar.WNMCID = randomLower(6) + "." + Date.now() + ".01.0";
-  }
-
-  neInitialized = true;
-  neCacheDirty = true;
-  saveNeCache();
-
-  Platform.log.debug(
-    "NE",
-    "Anonymous login ok, userId=" +
-      String(root.userId || "") +
-      ", cookies=" +
-      Object.keys(cookieJar).join(",")
+function isSessionOrRiskCode(code) {
+  const num = Number(code);
+  return (
+    num === 301 ||
+    num === 401 ||
+    num === -460 ||
+    num === 400 ||
+    num === 405 ||
+    num === 406
   );
 }
-function eapiRequest(path, params, encryptPath) {
-  try {
-    ensureNeInit();
-  } catch (e) {
-    Platform.log.warn(
-      "NE",
-      "Anonymous login failed, continue with current cookies: " +
-        String(e && e.message ? e.message : e)
-    );
 
-    if (!cookieJar || Object.keys(cookieJar).length === 0) {
-      const preCookies = buildPreCookies();
-      cookieJar = {};
-      Object.keys(preCookies).forEach(function (key) {
-        cookieJar[key] = preCookies[key];
+function eapiRequest(path, params, options) {
+  options = options || {};
+  const userCookies = parseUserCookies(options.request);
+  const hasUserAuth = Boolean(userCookies.MUSIC_U);
+
+  const maxAttempts = hasUserAuth ? 1 : 2;
+  let lastError = null;
+
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    try {
+      if (hasUserAuth) {
+        const base = buildPreCookies();
+        cookieJar = mergeObjects(base, userCookies);
+      } else {
+        ensureNeInit(attempt > 0);
+      }
+
+      const activeCookies = mergeObjects(cookieJar, userCookies);
+      const raw = eapiRequestRaw(path, params || {}, {
+        host: EAPI_HOSTS[attempt % EAPI_HOSTS.length],
+        encryptPath: options.encryptPath,
+        cookies: activeCookies,
+        headerCookies: activeCookies,
+        connectTimeoutMs: options.connectTimeoutMs || 3500,
+        readTimeoutMs: options.readTimeoutMs || 5000
       });
+
+      let root;
+      try {
+        root = JSON.parse(raw);
+      } catch (parseErr) {
+        throw new Error(
+          "EAPI invalid JSON: path=" + path + ", raw=" + raw.slice(0, 200)
+        );
+      }
+
+      if (Number(root.code) !== 200) {
+        const msg = String(root.message || root.msg || "");
+        if (!hasUserAuth && isSessionOrRiskCode(root.code)) {
+          clearNeCache();
+        }
+        throw new Error(
+          "EAPI business error: path=" +
+            path +
+            ", code=" +
+            String(root.code) +
+            (msg ? ", msg=" + msg : "")
+        );
+      }
+
+      if (!hasUserAuth && neCacheDirty) {
+        saveNeCache();
+      }
+
+      return root;
+    } catch (e) {
+      lastError = e;
+      Platform.log.warn(
+        "NE",
+        "EAPI request failed (attempt " +
+          String(attempt + 1) +
+          ", path=" +
+          path +
+          "): " +
+          String(e && e.message ? e.message : e)
+      );
+      if (!hasUserAuth && attempt === 0) {
+        clearNeCache();
+      }
     }
   }
 
-  const raw = eapiRequestRaw(path, params || {}, {
-    encryptPath: encryptPath,
-    cookies: cookieJar,
-    headerCookies: cookieJar
-  });
-
-  let root;
-  try {
-    root = JSON.parse(raw);
-  } catch (e) {
-    throw new Error("EAPI invalid JSON: path=" + path + ", raw=" + raw.slice(0, 300));
-  }
-
-  if (String(root.code) === "301" || String(root.code) === "401") {
-    neInitialized = false;
-    cookieJar = {};
-    clearNeCache();
-    throw new Error("NE session invalid: " + raw.slice(0, 300));
-  }
-
-  if (neCacheDirty) {
-    saveNeCache();
-  } else {
-    Platform.log.debug("NE", "Anonymous session cache unchanged; skip save");
-  }
-
-  return root;
+  throw lastError || new Error("EAPI request failed: " + path);
 }
 
-function postForm(url, params) {
+function buildPlainHeaders(request) {
+  const userCookies = parseUserCookies(request);
+  const cookies = mergeObjects(
+    {
+      os: "pc",
+      appver: APP_VER
+    },
+    mergeObjects(cookieJar, userCookies)
+  );
+  return {
+    "User-Agent": USER_AGENT,
+    "Referer": "https://music.163.com/",
+    "Origin": "https://music.163.com",
+    "Accept": "application/json, text/plain, */*",
+    "Cookie": Object.keys(cookies)
+      .filter(function (key) {
+        return cookies[key] != null && String(cookies[key]).length > 0;
+      })
+      .map(function (key) {
+        return key + "=" + cookies[key];
+      })
+      .join("; ")
+  };
+}
+
+function postForm(url, params, options) {
+  options = options || {};
   const body = Object.keys(params || {})
     .map(function (key) {
       return encodeURIComponent(key) + "=" + encodeURIComponent(String(params[key]));
@@ -666,21 +728,20 @@ function postForm(url, params) {
 
   const text = Platform.http.postText(url, body, {
     contentType: "application/x-www-form-urlencoded; charset=utf-8",
-    headers: {
-      "User-Agent": USER_AGENT,
-      "Referer": "https://music.163.com/"
-    }
+    headers: buildPlainHeaders(options.request),
+    connectTimeoutMs: options.connectTimeoutMs || 3500,
+    readTimeoutMs: options.readTimeoutMs || 5000
   });
 
   return JSON.parse(text);
 }
 
-function getJson(url) {
+function getJson(url, options) {
+  options = options || {};
   const text = Platform.http.getText(url, {
-    headers: {
-      "User-Agent": USER_AGENT,
-      "Referer": "https://music.163.com/"
-    }
+    headers: buildPlainHeaders(options.request),
+    connectTimeoutMs: options.connectTimeoutMs || 3500,
+    readTimeoutMs: options.readTimeoutMs || 5000
   });
 
   return JSON.parse(text);
