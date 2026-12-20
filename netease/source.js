@@ -2,6 +2,24 @@ function cleanText(value) {
   return value == null ? "" : String(value).trim();
 }
 
+
+function safeTranslate(key, fallback) {
+  var args = [];
+  for (var i = 2; i < arguments.length; i++) {
+    args.push(arguments[i]);
+  }
+  try {
+    if (typeof Platform !== "undefined" && Platform.i18n && typeof Platform.i18n.t === "function") {
+      return Platform.i18n.t.apply(Platform.i18n, [key].concat(args));
+    }
+  } catch (_) {}
+  var out = String(fallback || key);
+  for (var j = 0; j < args.length; j++) {
+    out = out.replace("%" + (j + 1) + "$s", String(args[j] == null ? "" : args[j]));
+  }
+  return out;
+}
+
 function firstPositiveNumber(values) {
   for (let i = 0; i < values.length; i++) {
     const value = values[i];
@@ -90,7 +108,7 @@ function resolveSongDate(song, request, ctx) {
   } catch (e) {
     Platform.log.warn(
       "NE",
-      Platform.i18n.t("warn.resolveSongDate", sanitizeErrorMessage(e))
+      safeTranslate("warn.resolveSongDate", "Failed to resolve song date: %1$s", sanitizeErrorMessage(e))
     );
     return "";
   }
@@ -159,7 +177,7 @@ function build163Key(song) {
   } catch (e) {
     Platform.log.warn(
       "NE",
-      Platform.i18n.t("warn.buildCommentKey", sanitizeErrorMessage(e))
+      safeTranslate("warn.buildCommentKey", "Failed to build 163 key: %1$s", sanitizeErrorMessage(e))
     );
     return "";
   }
@@ -612,14 +630,15 @@ function executeSearchChain(request, ctx, options) {
 
       Platform.log.warn(
         "NE",
-        Platform.i18n.t("warn.eapiSearchFallback", strategy.name + " returned 0 usable results")
+        safeTranslate("warn.eapiSearchFallback", "EAPI search fallback triggered: %1$s", strategy.name + " returned 0 usable results")
       );
     } catch (e) {
       lastError = e;
       Platform.log.warn(
         "NE",
-        Platform.i18n.t(
+        safeTranslate(
           "warn.eapiSearchFallback",
+          "EAPI search fallback triggered: %1$s",
           strategy.name + ": " + sanitizeErrorMessage(e)
         )
       );
@@ -885,8 +904,9 @@ function getLyrics(request) {
       lastError = e;
       Platform.log.warn(
         "NE",
-        Platform.i18n.t(
+        safeTranslate(
           "error.lyricsCandidate",
+          "Failed to fetch lyrics for %1$s: %2$s",
           String(song && (song.title || song.id) ? song.title || song.id : ""),
           sanitizeErrorMessage(e)
         )
