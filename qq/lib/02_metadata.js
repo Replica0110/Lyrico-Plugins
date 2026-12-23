@@ -1,6 +1,7 @@
-import { QQ_DESKTOP_COMM, QQ_MUSICU_DESKTOP_URL } from "./01_musicu.js";
+import { QQ_DESKTOP_COMM, QQ_MUSICU_API_URL, QQ_MUSICU_DESKTOP_URL } from "./01_musicu.js";
 
 // 补全只消费结构化详情；三个插件单独打包，因此各自包含此工具。
+const METADATA_HOST_TTL = 10 * 60 * 1000;
 const Metadata = {
   prefix: "qq.metadata.v1.",
   ttl: 7 * 24 * 3600 * 1000,
@@ -57,12 +58,19 @@ const Metadata = {
     // 只查前 limit 条结果涉及的实体，不扫描整页展开后的所有版本。
     return [...new Set(songs.slice(0, limit).map(key).filter(Boolean))];
   },
+  hostOrder() {
+    // 详情接口在 u.y.qq.com 不受海外 2001 限制且响应显著快于 shu6，优先使用并支持回退。
+    const preferred = this.get("host");
+    return preferred === QQ_MUSICU_DESKTOP_URL
+      ? [QQ_MUSICU_DESKTOP_URL, QQ_MUSICU_API_URL]
+      : [QQ_MUSICU_API_URL, QQ_MUSICU_DESKTOP_URL];
+  },
   run(startedAt, fetch) {
     if (this.get("cooldown")) return null;
     const remaining = startedAt + 10000 - Date.now();
     if (remaining < 500) return null;
     const connectTimeoutMs = Math.min(1000, Math.floor(remaining / 3));
-    const options = { connectTimeoutMs, readTimeoutMs: Math.min(2500, remaining - connectTimeoutMs) };
+    const options = { connectTimeoutMs, readTimeoutMs: Math.min(2000, remaining - connectTimeoutMs) };
     try {
       return fetch(options);
     } catch (error) {
@@ -94,26 +102,45 @@ export function enrichMetadata(songs, request, startedAt) {
           param: { albumMid: mid }
         };
       });
-      const root = JSON.parse(Platform.http.postText(QQ_MUSICU_DESKTOP_URL, JSON.stringify(body), Object.assign({
-        contentType: "application/json; charset=utf-8",
-        headers: { "User-Agent": "Mozilla/5.0", "Referer": "https://y.qq.com/" }
-      }, options)));
-      let failed = root.code != null && Number(root.code) !== 0;
-      mids.forEach((mid, i) => {
-        const result = root["s" + i];
-        if (!result || Number(result.code) !== 0 || !result.data || !result.data.info) { failed = true; return; }
-        const info = result.data.info;
-        const values = key => Metadata.names(((info[key] || {}).content || []).map(entry => entry && entry.value));
-        Metadata.set("song." + mid, { genre: values("genre"), language: values("lan") });
-      });
-      albums.forEach((mid, i) => {
-        const result = root["a" + i];
-        if (!result || Number(result.code) !== 0 || !result.data || !result.data.singer) { failed = true; return; }
-        const artists = result.data.singer.singerList;
-        Metadata.set("album." + mid, { album_artist: Metadata.names((Array.isArray(artists) ? artists : []).map(artist => artist && artist.name)) });
-      });
-      if (failed) throw new Error("QQ metadata response rejected or incomplete");
-      return true;
+      const payload = JSON.stringify(body);
+      const hosts = Metadata.hostOrder();
+      let lastError = null;
+      for (let h = 0; h < hosts.length; h++) {
+        const url = hosts[h];
+        try {
+          const root = JSON.parse(Platform.http.postText(url, payload, Object.assign({
+            contentType: "application/json; charset=utf-8",
+            headers: { "User-Agent": "Mozilla/5.0", "Referer": "https://y.qq.com/" }
+          }, options)));
+          if (root.code != null && Number(root.code) !== 0) {
+            throw new Error("QQ metadata root rejected: code=" + root.code);
+          }
+          let succeeded = 0;
+          mids.forEach((mid, i) => {
+            const result = root["s" + i];
+            if (!result || Number(result.code) !== 0 || !result.data || !result.data.info) return;
+            const info = result.data.info;
+            const values = key => Metadata.names(((info[key] || {}).content || []).map(entry => entry && entry.value));
+            Metadata.set("song." + mid, { genre: values("genre"), language: values("lan") });
+            succeeded++;
+          });
+          albums.forEach((mid, i) => {
+            const result = root["a" + i];
+            if (!result || Number(result.code) !== 0 || !result.data || !result.data.singer) return;
+            const artists = result.data.singer.singerList;
+            Metadata.set("album." + mid, { album_artist: Metadata.names((Array.isArray(artists) ? artists : []).map(artist => artist && artist.name)) });
+            succeeded++;
+          });
+          if (succeeded > 0) {
+            Metadata.set("host", url, METADATA_HOST_TTL);
+            return true;
+          }
+          throw new Error("QQ metadata response rejected or incomplete");
+        } catch (err) {
+          lastError = err;
+        }
+      }
+      throw lastError || new Error("QQ metadata response rejected or incomplete");
     });
   }
   songs.forEach(song => {

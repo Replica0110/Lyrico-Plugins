@@ -1,4 +1,4 @@
-import { postMusicu, postMusicuDesktop, getWebSearch, randomSearchId } from "./lib/01_musicu.js";
+import { postMusicu, postMusicuDesktopSigned, postMusicuDesktopPrimary, postMusicuDesktop, getClientSearch, getWebSearch, randomSearchId } from "./lib/01_musicu.js";
 import { enrichMetadata } from "./lib/02_metadata.js";
 
 const QRC_KEY = "!@#)(*$%123ZXC!@!@#)(NHL";
@@ -13,10 +13,16 @@ const SBOX = [
   [13,2,8,4,6,15,11,1,10,9,3,14,5,0,12,7,1,15,13,8,10,3,7,4,12,5,6,11,0,14,9,2,7,11,4,1,9,12,14,2,0,6,10,13,15,3,5,8,2,1,14,7,4,10,8,13,15,12,9,0,3,5,6,11]
 ];
 
-function buildCoverUrl(albumMid, config) {
-  if (!albumMid) return "";
+function buildCoverUrl(albumMid, vs, config) {
   const size = (config && config.cover_size) || "1200";
-  return "https://y.gtimg.cn/music/photo_new/T002R" + size + "x" + size + "M000" + albumMid + ".jpg";
+  if (albumMid) {
+    return "https://y.gtimg.cn/music/photo_new/T002R" + size + "x" + size + "M000" + albumMid + ".jpg";
+  }
+  const singleCoverMid = Array.isArray(vs) && typeof vs[1] === "string" ? vs[1].trim() : "";
+  if (singleCoverMid) {
+    return "https://y.gtimg.cn/music/photo_new/T062R" + size + "x" + size + "M000" + singleCoverMid + ".jpg";
+  }
+  return "";
 }
 
 function formatFixed(value, digits, suffix) {
@@ -34,7 +40,7 @@ function mapSong(item, request) {
     album: String(album.name || ""),
     date: String(item.time_public || ""),
     track_number: String(item.index_album || ""),
-    cover_url: buildCoverUrl(album.mid, request.config || {})
+    cover_url: buildCoverUrl(album.mid, item.vs, request.config || {})
   };
 
   const subtitle = item.subtitle || item.desc || "";
@@ -126,6 +132,35 @@ function normalizeWebSong(item) {
   };
 }
 
+const SEARCH_ROUTE_CACHE_KEY = "qq.search.route.v3";
+const SEARCH_ROUTE_TTL = 10 * 60 * 1000;
+let cachedSearchRoute = null;
+let cachedSearchRouteUntil = 0;
+
+function getPreferredSearchRoute() {
+  if (cachedSearchRoute && cachedSearchRouteUntil > Date.now()) {
+    return cachedSearchRoute;
+  }
+  cachedSearchRoute = null;
+  try {
+    const stored = Platform.cache && Platform.cache.get(SEARCH_ROUTE_CACHE_KEY);
+    if (stored) {
+      cachedSearchRoute = String(stored);
+      cachedSearchRouteUntil = Date.now() + SEARCH_ROUTE_TTL;
+      return cachedSearchRoute;
+    }
+  } catch (_) {}
+  return null;
+}
+
+function setPreferredSearchRoute(route) {
+  cachedSearchRoute = route;
+  cachedSearchRouteUntil = Date.now() + SEARCH_ROUTE_TTL;
+  try {
+    if (Platform.cache) Platform.cache.set(SEARCH_ROUTE_CACHE_KEY, String(route), SEARCH_ROUTE_TTL);
+  } catch (_) {}
+}
+
 export function searchSongs(request) {
   const startedAt = Date.now();
   const page = Number(request.page || 1);
@@ -152,30 +187,77 @@ export function searchSongs(request) {
     search_type: 0
   };
 
-  // 顺序回退：Lite（u.y，大陆主路径）→ Desktop（shu6）→ 网页搜索
-  const attempts = [
-    ["lite", function() {
-      return extractMusicuSongs(postMusicu("music.search.SearchCgiService", "DoSearchForQQMusicLite", liteParam));
-    }],
-    ["desktop", function() {
+  let uyRateLimited = false;
+
+  // u.y.qq.com 响应最快但部分负载均衡节点会间歇返回 req_0.code=2001，遇 2001 重试一次即可
+  function runMusicuWith2001Retry(invoke, maxRetries) {
+    let saw2001 = false;
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      const response = invoke();
+      const songs = extractMusicuSongs(response);
+      if (songs.length) return songs;
+      const reqCode = Number(((response || {}).req_0 || {}).code || 0);
+      if (reqCode !== 2001) return [];
+      saw2001 = true;
+    }
+    if (saw2001) uyRateLimited = true;
+    return [];
+  }
+
+  // 优先走携带 zzc 签名的 u.y.qq.com/cgi-bin/musics.fcg（避开无签名 2001 风控），再依次回退其他路线并记忆近期有效路线
+  const routeMap = {
+    "desktop-signed": function() {
+      return runMusicuWith2001Retry(function() {
+        return postMusicuDesktopSigned("music.search.SearchCgiService", "DoSearchForQQMusicDesktop", desktopParam);
+      }, 1);
+    },
+    "desktop-uy": function() {
+      if (uyRateLimited) return [];
+      return runMusicuWith2001Retry(function() {
+        return postMusicuDesktopPrimary("music.search.SearchCgiService", "DoSearchForQQMusicDesktop", desktopParam);
+      }, 0);
+    },
+    "lite-uy": function() {
+      if (uyRateLimited) return [];
+      return runMusicuWith2001Retry(function() {
+        return postMusicu("music.search.SearchCgiService", "DoSearchForQQMusicLite", liteParam);
+      }, 0);
+    },
+    "desktop-shu6": function() {
       return extractMusicuSongs(postMusicuDesktop("music.search.SearchCgiService", "DoSearchForQQMusicDesktop", desktopParam));
-    }],
-    ["web", function() {
+    },
+    client: function() {
+      const response = getClientSearch(query, page, pageSize);
+      const list = (((response || {}).data || {}).song || {}).list;
+      return Array.isArray(list) ? list : [];
+    },
+    web: function() {
       const response = getWebSearch(query, page, pageSize);
       const list = (((response || {}).data || {}).song || {}).list;
       return Array.isArray(list) ? list : [];
-    }]
-  ];
+    }
+  };
+  const baseOrder = ["desktop-signed", "desktop-uy", "lite-uy", "desktop-shu6", "client", "web"];
+  const preferred = getPreferredSearchRoute();
+  const order = preferred && routeMap[preferred]
+    ? [preferred].concat(baseOrder.filter(name => name !== preferred))
+    : baseOrder;
 
   let networkOk = false;
   let lastError = null;
 
-  for (let i = 0; i < attempts.length; i++) {
-    const name = attempts[i][0];
+  for (let i = 0; i < order.length; i++) {
+    const name = order[i];
     try {
-      const songs = expandSongVersions(attempts[i][1](), request, name === "web" ? normalizeWebSong : null);
+      const songs = expandSongVersions(routeMap[name](), request, name === "web" ? normalizeWebSong : null);
       networkOk = true;
-      if (songs.length) return enrichMetadata(songs, request, startedAt);
+      if (songs.length) {
+        if (name !== "desktop-signed") {
+          Platform.log.warn("QQ", "search fallback route=" + name + " elapsedMs=" + (Date.now() - startedAt));
+        }
+        setPreferredSearchRoute(name);
+        return enrichMetadata(songs, request, startedAt);
+      }
       Platform.log.debug("QQ", name + " search returned no songs");
     } catch (e) {
       lastError = e;
