@@ -128,7 +128,8 @@ function normalizeWebSong(item) {
     singer: item.singer,
     album: { name: item.albumname, mid: item.albummid },
     interval: item.interval,
-    time_public: date
+    time_public: date,
+    vs: item.vs
   };
 }
 

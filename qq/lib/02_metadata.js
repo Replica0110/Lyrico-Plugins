@@ -65,14 +65,21 @@ const Metadata = {
       ? [QQ_MUSICU_DESKTOP_URL, QQ_MUSICU_API_URL]
       : [QQ_MUSICU_API_URL, QQ_MUSICU_DESKTOP_URL];
   },
-  run(startedAt, fetch) {
-    if (this.get("cooldown")) return null;
-    const remaining = startedAt + 10000 - Date.now();
+  requestOptions(deadline) {
+    const remaining = deadline - Date.now();
     if (remaining < 500) return null;
     const connectTimeoutMs = Math.min(1000, Math.floor(remaining / 3));
-    const options = { connectTimeoutMs, readTimeoutMs: Math.min(2000, remaining - connectTimeoutMs) };
+    return {
+      connectTimeoutMs,
+      readTimeoutMs: Math.min(2000, remaining - connectTimeoutMs)
+    };
+  },
+  run(startedAt, fetch) {
+    if (this.get("cooldown")) return null;
+    const deadline = startedAt + 10000;
+    if (!this.requestOptions(deadline)) return null;
     try {
-      return fetch(options);
+      return fetch(() => this.requestOptions(deadline));
     } catch (error) {
       this.set("cooldown", true, 2 * 60 * 1000);
       Platform.log.warn("Metadata", String(error && error.message ? error.message : error));
@@ -88,59 +95,87 @@ export function enrichMetadata(songs, request, startedAt) {
   const mids = Metadata.select(songs, songKey, 5).filter(mid => !Metadata.get("song." + mid));
   const albums = Metadata.select(songs, albumKey, 3).filter(mid => !Metadata.get("album." + mid));
   if (mids.length || albums.length) {
-    Metadata.run(startedAt, options => {
-      const body = { comm: QQ_DESKTOP_COMM };
-      mids.forEach((mid, i) => {
-        body["s" + i] = {
-          module: "music.pf_song_detail_svr", method: "get_song_detail_yqq",
-          param: { song_type: 0, song_mid: mid }
-        };
-      });
-      albums.forEach((mid, i) => {
-        body["a" + i] = {
-          module: "music.musichallAlbum.AlbumInfoServer", method: "GetAlbumDetail",
-          param: { albumMid: mid }
-        };
-      });
-      const payload = JSON.stringify(body);
+    Metadata.run(startedAt, nextOptions => {
+      let pendingMids = mids.slice();
+      let pendingAlbums = albums.slice();
       const hosts = Metadata.hostOrder();
       let lastError = null;
-      for (let h = 0; h < hosts.length; h++) {
+      let totalSucceeded = 0;
+
+      for (let h = 0; h < hosts.length && (pendingMids.length || pendingAlbums.length); h++) {
+        const options = nextOptions();
+        if (!options) break;
+
+        const body = { comm: QQ_DESKTOP_COMM };
+        pendingMids.forEach((mid, i) => {
+          body["s" + i] = {
+            module: "music.pf_song_detail_svr", method: "get_song_detail_yqq",
+            param: { song_type: 0, song_mid: mid }
+          };
+        });
+        pendingAlbums.forEach((mid, i) => {
+          body["a" + i] = {
+            module: "music.musichallAlbum.AlbumInfoServer", method: "GetAlbumDetail",
+            param: { albumMid: mid }
+          };
+        });
+
         const url = hosts[h];
         try {
-          const root = JSON.parse(Platform.http.postText(url, payload, Object.assign({
+          const root = JSON.parse(Platform.http.postText(url, JSON.stringify(body), Object.assign({
             contentType: "application/json; charset=utf-8",
             headers: { "User-Agent": "Mozilla/5.0", "Referer": "https://y.qq.com/" }
           }, options)));
           if (root.code != null && Number(root.code) !== 0) {
             throw new Error("QQ metadata root rejected: code=" + root.code);
           }
-          let succeeded = 0;
-          mids.forEach((mid, i) => {
+
+          let hostSucceeded = 0;
+          const nextPendingMids = [];
+          pendingMids.forEach((mid, i) => {
             const result = root["s" + i];
-            if (!result || Number(result.code) !== 0 || !result.data || !result.data.info) return;
+            if (!result || Number(result.code) !== 0 || !result.data || !result.data.info) {
+              nextPendingMids.push(mid);
+              return;
+            }
             const info = result.data.info;
             const values = key => Metadata.names(((info[key] || {}).content || []).map(entry => entry && entry.value));
             Metadata.set("song." + mid, { genre: values("genre"), language: values("lan") });
-            succeeded++;
+            hostSucceeded++;
           });
-          albums.forEach((mid, i) => {
+
+          const nextPendingAlbums = [];
+          pendingAlbums.forEach((mid, i) => {
             const result = root["a" + i];
-            if (!result || Number(result.code) !== 0 || !result.data || !result.data.singer) return;
+            if (!result || Number(result.code) !== 0 || !result.data || !result.data.singer) {
+              nextPendingAlbums.push(mid);
+              return;
+            }
             const artists = result.data.singer.singerList;
             Metadata.set("album." + mid, { album_artist: Metadata.names((Array.isArray(artists) ? artists : []).map(artist => artist && artist.name)) });
-            succeeded++;
+            hostSucceeded++;
           });
-          if (succeeded > 0) {
-            Metadata.set("host", url, METADATA_HOST_TTL);
-            return true;
+
+          pendingMids = nextPendingMids;
+          pendingAlbums = nextPendingAlbums;
+
+          if (hostSucceeded > 0) {
+            totalSucceeded += hostSucceeded;
+            if (!pendingMids.length && !pendingAlbums.length) {
+              Metadata.set("host", url, METADATA_HOST_TTL);
+              return true;
+            }
+          } else {
+            lastError = new Error("QQ metadata response rejected or incomplete");
           }
-          throw new Error("QQ metadata response rejected or incomplete");
         } catch (err) {
           lastError = err;
         }
       }
-      throw lastError || new Error("QQ metadata response rejected or incomplete");
+
+      if (totalSucceeded > 0) return true;
+      if (lastError) throw lastError;
+      return false;
     });
   }
   songs.forEach(song => {

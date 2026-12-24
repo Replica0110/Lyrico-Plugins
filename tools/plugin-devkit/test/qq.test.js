@@ -1,4 +1,5 @@
 import test from 'node:test';
+import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { loadPlugin } from '../src/plugin-loader.js';
@@ -14,6 +15,9 @@ test('QQ ESM exports search and cover callbacks with shared API and metadata mod
   assert.equal(plugin.manifest.minHostApiVersion, 5);
   const runtime = await createRuntime(plugin);
   const requests = [];
+  runtime.context.Platform.http.postBytes = () => {
+    throw new Error('offline ag1 disabled');
+  };
   runtime.context.Platform.http.postText = (url, body) => {
     const request = JSON.parse(body);
     requests.push(request);
@@ -37,6 +41,203 @@ test('QQ ESM exports search and cover callbacks with shared API and metadata mod
   }
   assert.equal(requests.length, 3);
   assert.equal(runtime.context.searchSongs, undefined);
+});
+
+test('QQ preserves vs[1] single cover across direct and web search while preferring album MID', async () => {
+  const plugin = await loadPlugin(root);
+
+  // 1. Direct musicu search mapping
+  const directRuntime = await createRuntime(plugin);
+  directRuntime.context.Platform.http.postBytes = () => {
+    throw new Error('offline ag1 disabled');
+  };
+  directRuntime.context.Platform.http.postText = (url, body) => {
+    const request = JSON.parse(body);
+    if (request.req_0) {
+      return JSON.stringify({
+        req_0: {
+          data: {
+            body: {
+              item_song: [
+                {
+                  id: 201, mid: 'single-mid', title: 'Single Only',
+                  singer: [{ name: 'Artist' }],
+                  album: { name: 'Single Album', mid: '' },
+                  time_public: '2026-02-03', interval: 180,
+                  vs: ['', 'SINGLE_VS_MID']
+                },
+                {
+                  id: 202, mid: 'album-song-mid', title: 'With Album MID',
+                  singer: [{ name: 'Artist' }],
+                  album: { name: 'Full Album', mid: 'ALBUM_MID_202' },
+                  time_public: '2026-02-03', interval: 200,
+                  vs: ['', 'IGNORED_VS_MID']
+                }
+              ]
+            }
+          }
+        }
+      });
+    }
+    return JSON.stringify({ code: 0 });
+  };
+  const directResult = await directRuntime.call('searchSongs', {
+    keyword: 'Single', page: 1, pageSize: 5, metadata: false, config: {}
+  });
+  const directSongs = JSON.parse(directResult.raw);
+
+  // 2. Web search fallback mapping (normalizeWebSong)
+  const webRuntime = await createRuntime(plugin);
+  webRuntime.context.Platform.http.postBytes = () => {
+    throw new Error('offline ag1 disabled');
+  };
+  webRuntime.context.Platform.http.postText = () => {
+    throw new Error('offline musicu disabled');
+  };
+  webRuntime.context.Platform.http.getText = (url) => {
+    if (url.includes('client_search_cp')) throw new Error('offline client search disabled');
+    return JSON.stringify({
+      data: {
+        song: {
+          list: [
+            {
+              songid: 201, songmid: 'single-mid', songname: 'Single Only',
+              singer: [{ name: 'Artist' }],
+              albumname: 'Single Album', albummid: '',
+              pubtime: 1770048000, interval: 180,
+              vs: ['', 'SINGLE_VS_MID']
+            },
+            {
+              songid: 202, songmid: 'album-song-mid', songname: 'With Album MID',
+              singer: [{ name: 'Artist' }],
+              albumname: 'Full Album', albummid: 'ALBUM_MID_202',
+              pubtime: 1770048000, interval: 200,
+              vs: ['', 'IGNORED_VS_MID']
+            }
+          ]
+        }
+      }
+    });
+  };
+  const webResult = await webRuntime.call('searchSongs', {
+    keyword: 'Single', page: 1, pageSize: 5, metadata: false, config: {}
+  });
+  const webSongs = JSON.parse(webResult.raw);
+
+  const expectedSingleCover = 'https://y.gtimg.cn/music/photo_new/T062R1200x1200M000SINGLE_VS_MID.jpg';
+  const expectedAlbumCover = 'https://y.gtimg.cn/music/photo_new/T002R1200x1200M000ALBUM_MID_202.jpg';
+
+  assert.equal(directSongs[0].picUrl, expectedSingleCover);
+  assert.equal(webSongs[0].picUrl, expectedSingleCover);
+  assert.equal(directSongs[1].picUrl, expectedAlbumCover);
+  assert.equal(webSongs[1].picUrl, expectedAlbumCover);
+});
+
+test('QQ metadata enrichment retries only missing items on backup host after partial success', async () => {
+  const plugin = await loadPlugin(root);
+  const runtime = await createRuntime(plugin);
+  const metadataCalls = [];
+
+  runtime.context.Platform.http.postBytes = () => {
+    throw new Error('offline ag1 disabled');
+  };
+  runtime.context.Platform.http.postText = (url, body) => {
+    const request = JSON.parse(body);
+    if (request.req_0) {
+      return JSON.stringify({
+        req_0: {
+          data: {
+            body: {
+              item_song: [{
+                id: 301, mid: 'song-mid-301', title: 'Partial',
+                singer: [{ name: 'Artist' }],
+                album: { name: 'Album', mid: 'album-mid-301' },
+                time_public: '2026-01-01', interval: 180
+              }]
+            }
+          }
+        }
+      });
+    }
+    metadataCalls.push({ url, request });
+    if (metadataCalls.length === 1) {
+      // First host returns song detail (s0) successfully, but album detail (a0) fails
+      return JSON.stringify({
+        code: 0,
+        s0: { code: 0, data: { info: { genre: { content: [{ value: 'Rock' }] }, lan: { content: [{ value: 'English' }] } } } },
+        a0: { code: -1 }
+      });
+    }
+    // Second host should only receive a0 (album detail), not s0
+    return JSON.stringify({
+      code: 0,
+      a0: { code: 0, data: { singer: { singerList: [{ name: 'Backup Album Artist' }] } } }
+    });
+  };
+
+  const result = await runtime.call('searchSongs', { keyword: 'Partial', page: 1, pageSize: 5, config: {} });
+  const songs = JSON.parse(result.raw);
+
+  assert.equal(metadataCalls.length, 2);
+  assert.ok(metadataCalls[0].request.s0);
+  assert.ok(metadataCalls[0].request.a0);
+  assert.equal(metadataCalls[1].request.s0, undefined);
+  assert.ok(metadataCalls[1].request.a0);
+  assert.notEqual(metadataCalls[0].url, metadataCalls[1].url);
+  assert.equal(songs[0].fields.genre, 'Rock');
+  assert.equal(songs[0].fields.language, 'English');
+  assert.equal(songs[0].fields.album_artist, 'Backup Album Artist');
+});
+
+test('QQ metadata enrichment recalculates timeout against deadline and skips backup when time is exhausted', async () => {
+  const plugin = await loadPlugin(root);
+  const runtime = await createRuntime(plugin);
+
+  let now = 1_000_000;
+  vm.runInContext('Date', runtime.context).now = () => now;
+
+  const metadataCalls = [];
+  runtime.context.Platform.http.postBytes = () => {
+    throw new Error('offline ag1 disabled');
+  };
+  runtime.context.Platform.http.postText = (url, body, options) => {
+    const request = JSON.parse(body);
+    if (request.req_0) {
+      // Search consumes 9,400 ms, leaving 600 ms before the 10,000 ms deadline
+      now += 9400;
+      return JSON.stringify({
+        req_0: {
+          data: {
+            body: {
+              item_song: [{
+                id: 401, mid: 'song-mid-401', title: 'Timeout Test',
+                singer: [{ name: 'Artist' }],
+                album: { name: 'Album', mid: 'album-mid-401' },
+                time_public: '2026-01-01', interval: 180
+              }]
+            }
+          }
+        }
+      });
+    }
+    metadataCalls.push({ url, options });
+    // First metadata host consumes the remaining 600 ms and only succeeds partially
+    now += 600;
+    return JSON.stringify({
+      code: 0,
+      s0: { code: 0, data: { info: { genre: { content: [{ value: 'Jazz' }] }, lan: { content: [{ value: 'Chinese' }] } } } },
+      a0: { code: -1 }
+    });
+  };
+
+  const result = await runtime.call('searchSongs', { keyword: 'Timeout', page: 1, pageSize: 5, config: {} });
+  const songs = JSON.parse(result.raw);
+
+  assert.equal(metadataCalls.length, 1);
+  assert.equal(metadataCalls[0].options.connectTimeoutMs, 200);
+  assert.equal(metadataCalls[0].options.readTimeoutMs, 400);
+  assert.equal(songs[0].fields.genre, 'Jazz');
+  assert.equal(songs[0].fields.album_artist, undefined);
 });
 
 async function getLyrics(data) {
