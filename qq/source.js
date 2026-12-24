@@ -1,4 +1,4 @@
-import { postMusicu, postMusicuDesktopSigned, postMusicuDesktopPrimary, postMusicuDesktop, getClientSearch, getWebSearch, randomSearchId } from "./lib/01_musicu.js";
+import { postMusicu, postMusicuDesktopAg1, postMusicuDesktopSigned, postMusicuDesktopPrimary, postMusicuDesktop, getClientSearch, getWebSearch, randomSearchId } from "./lib/01_musicu.js";
 import { enrichMetadata } from "./lib/02_metadata.js";
 
 const QRC_KEY = "!@#)(*$%123ZXC!@!@#)(NHL";
@@ -132,7 +132,7 @@ function normalizeWebSong(item) {
   };
 }
 
-const SEARCH_ROUTE_CACHE_KEY = "qq.search.route.v3";
+const SEARCH_ROUTE_CACHE_KEY = "qq.search.route.v4";
 const SEARCH_ROUTE_TTL = 10 * 60 * 1000;
 let cachedSearchRoute = null;
 let cachedSearchRouteUntil = 0;
@@ -206,6 +206,11 @@ export function searchSongs(request) {
 
   // 优先走携带 zzc 签名的 u.y.qq.com/cgi-bin/musics.fcg（避开无签名 2001 风控），再依次回退其他路线并记忆近期有效路线
   const routeMap = {
+    "desktop-ag1": function() {
+      return runMusicuWith2001Retry(function() {
+        return postMusicuDesktopAg1("music.search.SearchCgiService", "DoSearchForQQMusicDesktop", desktopParam);
+      }, 1);
+    },
     "desktop-signed": function() {
       return runMusicuWith2001Retry(function() {
         return postMusicuDesktopSigned("music.search.SearchCgiService", "DoSearchForQQMusicDesktop", desktopParam);
@@ -237,7 +242,7 @@ export function searchSongs(request) {
       return Array.isArray(list) ? list : [];
     }
   };
-  const baseOrder = ["desktop-signed", "desktop-uy", "lite-uy", "desktop-shu6", "client", "web"];
+  const baseOrder = ["desktop-ag1", "desktop-signed", "desktop-uy", "lite-uy", "desktop-shu6", "client", "web"];
   const preferred = getPreferredSearchRoute();
   const order = preferred && routeMap[preferred]
     ? [preferred].concat(baseOrder.filter(name => name !== preferred))
@@ -252,7 +257,7 @@ export function searchSongs(request) {
       const songs = expandSongVersions(routeMap[name](), request, name === "web" ? normalizeWebSong : null);
       networkOk = true;
       if (songs.length) {
-        if (name !== "desktop-signed") {
+        if (name !== "desktop-ag1") {
           Platform.log.warn("QQ", "search fallback route=" + name + " elapsedMs=" + (Date.now() - startedAt));
         }
         setPreferredSearchRoute(name);

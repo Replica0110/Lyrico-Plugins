@@ -1,3 +1,5 @@
+import { ag1EncryptBase64, ag1DecryptBase64ToText } from "./03_ag1.js";
+
 export const QQ_MUSICU_API_URL = "https://u.y.qq.com/cgi-bin/musicu.fcg";
 export const QQ_MUSICS_API_URL = "https://u.y.qq.com/cgi-bin/musics.fcg";
 // u.y.qq.com 无签名时可能返回 code 2001，shu6 作为备用桌面入口
@@ -185,6 +187,29 @@ function postMusicuAt(url, comm, module, method, param, httpOptions) {
     headers: { "User-Agent": "Mozilla/5.0" }
   }, DEFAULT_HTTP_TIMEOUTS, httpOptions || {}));
   return JSON.parse(text);
+}
+
+// 携带 zzc 签名与 ag-1（AES-128-GCM）请求体加密的 musics.fcg 入口
+export function postMusicuDesktopAg1(module, method, param, httpOptions) {
+  const body = buildMusicuBody(QQ_DESKTOP_COMM, module, method, param);
+  const url = QQ_MUSICS_API_URL + "?encoding=ag-1&sign=" + zzcSign(body);
+  const encryptedBody = ag1EncryptBase64(body);
+  const respBase64 = Platform.http.postBytes(url, encryptedBody, Object.assign({
+    contentType: "text/plain",
+    headers: {
+      "User-Agent": "Mozilla/5.0",
+      "Referer": "https://y.qq.com/",
+      "Origin": "https://y.qq.com",
+      "Accept": "application/octet-stream"
+    }
+  }, DEFAULT_HTTP_TIMEOUTS, httpOptions || {}));
+  const decrypted = ag1DecryptBase64ToText(respBase64);
+  try {
+    return JSON.parse(decrypted);
+  } catch (_) {
+    // 若服务端直接返回明文错误 JSON，则兜底按原文解析
+    return JSON.parse(Platform.base64.decodeText(respBase64));
+  }
 }
 
 // 携带 zzc 签名的 musics.fcg 桌面搜索入口，避免无签名 musicu.fcg 触发 req_0.code=2001 风控
