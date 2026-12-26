@@ -58,7 +58,7 @@ function amllMapSearch(item) {
     duration: 0,
     date: "",
     fields: { title: title, artist: artist, album: album },
-    internal: { amll_id: String(item.id || "") || (song.title || "0000"), isrc: Array.isArray(item.isrcs) ? item.isrcs.join("/") : "" }
+    internal: { amll_id: String(item.id || "") || "0000", isrc: Array.isArray(item.isrcs) ? item.isrcs.join("/") : "" }
   };
 }
 

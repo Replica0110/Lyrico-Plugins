@@ -267,17 +267,41 @@ function spotifySearchTrack(spDc, title, artist) {
   return null;
 }
 
+function spotifyLargestImage(sources) {
+  if (!Array.isArray(sources) || !sources.length) return "";
+  var best = "";
+  var bestW = -1;
+  for (var i = 0; i < sources.length; i++) {
+    var s = sources[i];
+    if (!s || !s.url) continue;
+    var w = s.width || 0;
+    if (w > bestW) { bestW = w; best = s.url; }
+  }
+  return best;
+}
+
+function spotifyAlbumDate(albumNode, node) {
+  var d = (albumNode && (albumNode.date || albumNode.releaseDate)) || (node && (node.date || node.releaseDate));
+  if (d && typeof d === "object") {
+    var y = Number(d.year) || 0;
+    var m = Number(d.month) || 0;
+    var day = Number(d.day) || 0;
+    return y ? (String(y) + (m ? "-" + Lyrico.pad2(m) : "") + (day ? "-" + Lyrico.pad2(day) : "")) : "";
+  }
+  return Lyrico.normalizeDate(d) || "";
+}
+
 function spotifyParseSearch(json) {
   var data = json && json.data;
   if (!data) return null;
-  var searchV2 = data.searchV2;
   var items = null;
-  if (searchV2 && searchV2.tracks) items = searchV2.tracks.items;
-  if (!items && data.search && data.search.tracks) items = data.search.tracks.items;
+  if (data.searchV2 && data.searchV2.tracks) items = data.searchV2.tracks.items;
+  else if (data.search && data.search.tracks) items = data.search.tracks.items;
   if (!Array.isArray(items) || !items.length) return null;
   for (var i = 0; i < items.length; i++) {
     var wrapper = items[i];
-    var node = (wrapper && wrapper.data) ? wrapper.data : wrapper;
+    if (!wrapper) continue;
+    var node = wrapper.data || wrapper.track || wrapper;
     if (!node) continue;
     var id = node.id || "";
     if (!id && node.uri && String(node.uri).indexOf("spotify:track:") === 0) {
@@ -286,36 +310,34 @@ function spotifyParseSearch(json) {
     if (!id) continue;
     var title = node.name || "";
     var artists = [];
-    if (Array.isArray(node.artists)) {
-      for (var a = 0; a < node.artists.length; a++) {
-        var ar = node.artists[a];
-        var name = (ar && (ar.name || (ar.profile && ar.profile.name))) || "";
-        if (name) artists.push(name);
+    var artistsRaw = node.artists;
+    if (artistsRaw && Array.isArray(artistsRaw.items)) {
+      for (var ai = 0; ai < artistsRaw.items.length; ai++) {
+        var it = artistsRaw.items[ai];
+        var nm = (it && (it.name || (it.profile && it.profile.name))) || "";
+        if (nm) artists.push(nm);
+      }
+    } else if (Array.isArray(artistsRaw)) {
+      for (var a2 = 0; a2 < artistsRaw.length; a2++) {
+        var ar2 = artistsRaw[a2];
+        var name2 = (ar2 && (ar2.name || (ar2.profile && ar2.profile.name))) || "";
+        if (name2) artists.push(name2);
       }
     }
     if (!artists.length && node.artist) artists.push(String(node.artist));
     var album = "";
     var albumCover = "";
-    if (node.albumOf && node.albumOf) {
-      var albumNode = node.albumOf;
+    var albumNode = node.album || node.albumOf;
+    if (albumNode) {
       album = albumNode.name || "";
-      if (Array.isArray(albumNode.images) && albumNode.images.length > 0) {
-        var largest = albumNode.images.reduce(function (max, img) {
-          return (img.width || 0) > (max.width || 0) ? img : max;
-        }, { width: 0 });
-        albumCover = largest.url || "";
-      }
-    } else if (node.album && node.album) {
-      var albumNode = node.album;
-      album = albumNode.name || "";
-      if (Array.isArray(albumNode.images) && albumNode.images.length > 0) {
-        var largest = albumNode.images.reduce(function (max, img) {
-          return (img.width || 0) > (max.width || 0) ? img : max;
-        }, { width: 0 });
-        albumCover = largest.url || "";
-      }
+      var sources = (albumNode.coverArt && albumNode.coverArt.sources) || albumNode.images;
+      albumCover = spotifyLargestImage(sources);
     }
-    return { id: id, title: title, artists: artists, album: album, cover: albumCover };
+    var duration = 0;
+    if (node.duration && node.duration.totalMilliseconds) {
+      duration = Number(node.duration.totalMilliseconds) || 0;
+    }
+    return { id: id, title: title, artists: artists, album: album, cover: albumCover, duration: duration, date: spotifyAlbumDate(albumNode, node) };
   }
   return null;
 }
@@ -428,13 +450,14 @@ function searchSongs(request) {
     title: hit.title || queryTitle,
     artist: (hit.artists || []).join(" / ") || queryArtist,
     album: hit.album || "",
-    duration: 0,
-    date: "",
+    duration: hit.duration || 0,
+    date: hit.date || "0000",
     picUrl: hit.cover || "",
     fields: {
       title: hit.title || queryTitle,
       artist: (hit.artists || []).join(" / ") || queryArtist,
       album: hit.album || "",
+      date: hit.date || "0000",
       cover_url: hit.cover || ""
     },
     internal: { spotify_id: String(hit.id) }
@@ -458,11 +481,13 @@ function searchCovers(request) {
     title: hit.title || queryTitle,
     artist: (hit.artists || []).join(" / ") || queryArtist,
     album: hit.album || "",
+    date: hit.date || "0000",
     picUrl: hit.cover,
     fields: {
       title: hit.title || queryTitle,
       artist: (hit.artists || []).join(" / ") || queryArtist,
       album: hit.album || "",
+      date: hit.date || "0000",
       cover_url: hit.cover
     },
     internal: { spotify_id: String(hit.id) }

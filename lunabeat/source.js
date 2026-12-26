@@ -28,7 +28,7 @@ function lunabeatMapSearch(item) {
     duration: 0,
     date: "",
     fields: { title: String(item.title || ""), artist: artist, album: album },
-    internal: { lunabeat_id: String(item.id || "") || (song.title || "0000"), lunabeat_path: String(item.path || "") }
+    internal: { lunabeat_id: String(item.id || "") || "0000", lunabeat_path: String(item.path || "") }
   };
 }
 
