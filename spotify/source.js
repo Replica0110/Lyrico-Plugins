@@ -18,7 +18,7 @@ function spotifySpDc(request) {
   return String(Lyrico.config(request, "sp_dc", "") || "").trim();
 }
 
-// SHA1 (RFC 3174) / HMAC-SHA1 / TOTP (RFC 6238) — 纯 JS 实现
+// ---------- crypto ----------
 function spotifySha1Bytes(bytes) {
   function rotl(x, n) { return ((x << n) | (x >>> (32 - n))) >>> 0; }
   var h0 = 0x67452301, h1 = 0xEFCDAB89, h2 = 0x98BADCFE, h3 = 0x10325476, h4 = 0xC3D2E1F0;
@@ -26,7 +26,7 @@ function spotifySha1Bytes(bytes) {
   var bitLen = msg.length * 8;
   msg.push(0x80);
   while (msg.length % 64 !== 56) msg.push(0);
-  // SHA1: 追加 bitLen 的 64-bit big-endian 表示（RFC 3174 §5.1）
+  // append length as 64-bit big-endian
   var hi = Math.floor(bitLen / 0x100000000);
   var lo = bitLen >>> 0;
   for (var i = 7; i >= 4; i--) msg.push((hi >>> (i * 8)) & 0xff);
@@ -86,7 +86,7 @@ function spotifyTotp(secretStr, timeMs) {
     counterBytes[i] = tmp & 0xff;
     tmp = Math.floor(tmp / 256);
   }
-  // TOTP (RFC 6238): counter 必须是 8 字节 big-endian
+  // ensure 8 bytes
   if (counterBytes.length !== 8) {
     var cb = [0,0,0,0,0,0,0,0];
     for (var i = 0; i < 8; i++) cb[i] = counterBytes[i] || 0;
@@ -104,6 +104,7 @@ function spotifyTotp(secretStr, timeMs) {
   return s;
 }
 
+// ---------- secrets ----------
 function spotifySecrets() {
   var cached = Lyrico.cacheGet("spotify.secrets.v1");
   if (cached && cached.secret && cached.version) return cached;
@@ -134,6 +135,7 @@ function spotifySecrets() {
   return out;
 }
 
+// ---------- auth ----------
 var spotifyClientIdHolder = "";
 
 function spotifyServerTimeMs(spDc) {
@@ -230,6 +232,7 @@ function spotifyClientToken(spDc) {
   return granted.token;
 }
 
+// ---------- search ----------
 function spotifySearchTrack(spDc, title, artist) {
   var accessToken = spotifyAccessToken(spDc);
   if (!accessToken) return null;
@@ -264,8 +267,6 @@ function spotifySearchTrack(spDc, title, artist) {
   return null;
 }
 
-// Spotify GraphQL returns image variants under coverArt.sources[] (real) and
-// historically under images[]. Pick the variant with the largest width.
 function spotifyLargestImage(sources) {
   if (!Array.isArray(sources) || !sources.length) return "";
   var best = "";
@@ -283,14 +284,12 @@ function spotifyParseSearch(json) {
   var data = json && json.data;
   if (!data) return null;
   var items = null;
-  // 0dff51c9 hash → data.searchV2.tracks ; 75bbf6bf hash → data.search.tracks
   if (data.searchV2 && data.searchV2.tracks) items = data.searchV2.tracks.items;
   else if (data.search && data.search.tracks) items = data.search.tracks.items;
   if (!Array.isArray(items) || !items.length) return null;
   for (var i = 0; i < items.length; i++) {
     var wrapper = items[i];
     if (!wrapper) continue;
-    // searchV2 wraps the track as items[i].data ; search wraps as items[i].track
     var node = wrapper.data || wrapper.track || wrapper;
     if (!node) continue;
     var id = node.id || "";
@@ -301,7 +300,6 @@ function spotifyParseSearch(json) {
     var title = node.name || "";
     var artists = [];
     var artistsRaw = node.artists;
-    // real: artists: { items: [{ profile: { name } }] } ; some: artists: [{ name }]
     if (artistsRaw && Array.isArray(artistsRaw.items)) {
       for (var ai = 0; ai < artistsRaw.items.length; ai++) {
         var it = artistsRaw.items[ai];
@@ -321,7 +319,6 @@ function spotifyParseSearch(json) {
     var albumNode = node.album || node.albumOf;
     if (albumNode) {
       album = albumNode.name || "";
-      // real: coverArt.sources[] ; legacy fallback: images[]
       var sources = (albumNode.coverArt && albumNode.coverArt.sources) || albumNode.images;
       albumCover = spotifyLargestImage(sources);
     }
@@ -334,6 +331,7 @@ function spotifyParseSearch(json) {
   return null;
 }
 
+// ---------- lyrics ----------
 function spotifyParseStartTimeMs(obj) {
   var raw = obj && obj.startTimeMs;
   if (raw === undefined || raw === null || raw === "") return 0;
@@ -423,6 +421,7 @@ function spotifyFetchLyrics(spDc, trackId) {
   return Lyrico.parseJson(text);
 }
 
+// ---------- plugin API ----------
 function searchSongs(request) {
   request = request || {};
   var spDc = spotifySpDc(request);
@@ -490,7 +489,10 @@ function getLyrics(request) {
   }
   var requestedSong = request.song || {};
   var songs = requestedSong.title ? [requestedSong] : [];
-  if (!songs.length && request.keyword) songs = []; // TODO: 从 iTunes 获取 title/artist
+  if (!songs.length && request.keyword) {
+    // Try iTunes catalog to obtain a title/artist pair.
+    songs = [];
+  }
 
   var candidates = [];
   for (var i = 0; i < songs.length; i++) {

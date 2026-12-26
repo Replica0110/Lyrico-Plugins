@@ -76,7 +76,7 @@ function lunabeatFind(request, song) {
     keyword: request && request.keyword
   });
   if (!items.length) return null;
-  // 从索引里反查完整 path
+  // Re-find original index entry to get path
   var songs = lunabeatLoadIndex();
   for (var i = 0; i < items.length; i++) {
     if (Lyrico.normalize(items[i].title) === Lyrico.normalize(song.title)) {
