@@ -189,14 +189,97 @@ test('Deezer getLyrics iterates multiple search candidates and returns each with
 });
 
 test('Deezer searchCovers only returns songs with a cover URL', async () => {
-  const { runtime: r } = await runtime();
-  r.context.Platform.http.getText = () => JSON.stringify({
+  const { plugin, runtime: r } = await runtime();
+  const search = {
     data: [
       ONE_TRACK_SEARCH.data[0],
       { ...ONE_TRACK_SEARCH.data[0], id: 999, album: { id: 9, title: 'No Cover', cover_medium: '' } }
     ]
-  });
-  const covers = JSON.parse((await r.call('searchCovers', { keyword: 'jay' })).raw);
+  };
+  mockHttp(r, { search });
+  const raw = (await r.call('searchCovers', { keyword: 'jay' })).raw;
+  const checked = validateFunctionResult('searchCovers', raw, plugin);
+  assert.deepEqual(checked.errors, [], JSON.stringify(checked.errors));
+  const covers = JSON.parse(raw);
   assert.equal(covers.length, 1);
   assert.equal(covers[0].id, '2602484932');
+});
+
+test('Deezer search uses index for consecutive pages of songs and covers', async () => {
+  const { plugin, runtime: r } = await runtime();
+  const indexes = [];
+  r.context.Platform.http.getText = url => {
+    const u = new URL(url);
+    if (u.pathname.startsWith('/album/')) return JSON.stringify({ release_date: '2019-11-01' });
+    assert.equal(u.pathname, '/search');
+    const index = Number(u.searchParams.get('index'));
+    indexes.push(index);
+    const track = (id) => ({
+      ...ONE_TRACK_SEARCH.data[0], id,
+      album: { id: 905270172 + id, title: 'Album ' + id, cover_medium: 'https://cdn.example/' + id + '.jpg' }
+    });
+    return JSON.stringify({ data: index === 0 ? [track(100), track(101)] : [track(102), track(103)], total: 4 });
+  };
+
+  const song1 = JSON.parse((await r.call('searchSongs', { keyword: 'hello', page: 1, pageSize: 2 })).raw);
+  const song2 = JSON.parse((await r.call('searchSongs', { keyword: 'hello', page: 2, pageSize: 2 })).raw);
+  assert.deepEqual(indexes, [0, 2]);
+  assert.deepEqual(song1.map(x => x.id), ['100', '101']);
+  assert.deepEqual(song2.map(x => x.id), ['102', '103']);
+
+  indexes.length = 0;
+  const cover1Raw = (await r.call('searchCovers', { keyword: 'hello', page: 1, pageSize: 2 })).raw;
+  const cover2Raw = (await r.call('searchCovers', { keyword: 'hello', page: 2, pageSize: 2 })).raw;
+  assert.deepEqual(indexes, [0, 5], 'searchCovers uses its fixed pageSize of 5');
+  assert.deepEqual(validateFunctionResult('searchCovers', cover1Raw, plugin).errors, []);
+  assert.deepEqual(validateFunctionResult('searchCovers', cover2Raw, plugin).errors, []);
+  const cover1 = JSON.parse(cover1Raw), cover2 = JSON.parse(cover2Raw);
+  assert.deepEqual(cover1.map(x => x.id), ['100', '101']);
+  assert.deepEqual(cover2.map(x => x.id), ['102', '103']);
+});
+
+test('Deezer JWT cache is scoped to the arl credential without storing raw arl in keys', async () => {
+  const { plugin, runtime: r1 } = await runtime();
+  const keys = [];
+  const authArls = [];
+  const bearerTokens = [];
+  const originalSet = r1.context.Platform.cache.set;
+  r1.context.Platform.cache.set = (key, value, ttl) => { keys.push(String(key)); return originalSet(key, value, ttl); };
+  const jwtByArl = { 'arl-a': FAKE_JWT + '-A', 'arl-b': FAKE_JWT + '-B' };
+
+  function mockArl(r) {
+    r.context.Platform.http.getText = () => JSON.stringify(ONE_TRACK_SEARCH);
+    r.context.Platform.http.postText = (url, body, opts) => {
+      const u = new URL(url);
+      if (u.hostname === 'auth.deezer.com') {
+        const arl = String(opts.headers.Cookie).replace(/^arl=/, '');
+        authArls.push(arl);
+        return JSON.stringify({ jwt: jwtByArl[arl] });
+      }
+      bearerTokens.push(opts.headers.Authorization);
+      return JSON.stringify(SYNCED_LYRICS);
+    };
+  }
+  mockArl(r1);
+  const reqA = { song: { title: 'Sunny Day', artist: 'Jay Chou', album: 'Jay Chou Live', date: '2019-11-01', fields: {} }, config: { arl: 'arl-a' } };
+  const reqB = { ...reqA, config: { arl: 'arl-b' } };
+  assert.equal(JSON.parse((await r1.call('getLyrics', reqA)).raw).length, 1);
+  assert.equal(JSON.parse((await r1.call('getLyrics', reqB)).raw).length, 1);
+  assert.deepEqual(authArls, ['arl-a', 'arl-b']);
+  assert.deepEqual(bearerTokens, ['Bearer ' + jwtByArl['arl-a'], 'Bearer ' + jwtByArl['arl-b']]);
+
+  const { runtime: r2 } = await runtime();
+  r2.context.Platform.cache = r1.context.Platform.cache;
+  mockArl(r2);
+  const resB2 = await r2.call('getLyrics', reqB);
+  assert.deepEqual(validateFunctionResult('getLyrics', resB2.raw, plugin).errors, []);
+  assert.equal(JSON.parse(resB2.raw).length, 1);
+  assert.deepEqual(authArls, ['arl-a', 'arl-b'], 'rebuilt runtime must reuse its own credential JWT');
+  assert.equal(bearerTokens[2], 'Bearer ' + jwtByArl['arl-b']);
+
+  assert.equal(keys.length, 2, 'one persistent cache key per distinct arl');
+  for (const k of keys) {
+    assert.ok(!k.includes('arl-a') && !k.includes('arl-b'), `cache key must not contain raw arl: ${k}`);
+  }
+  assert.notEqual(keys[0], keys[1]);
 });

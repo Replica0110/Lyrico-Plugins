@@ -5,6 +5,14 @@ var UA = "LyricoDiscogsPlugin/1.0 (github.com/BingoKingo/Lyrico-Plugins)";
 var RATE_ANON = 25;    // req/min without token
 var RATE_TOKEN = 60;   // req/min with personal token
 var TAG = "Discogs";
+var AUTH_ERROR = { authError: true };
+var DETAIL_CACHE_PREFIX = "discogs.release.v1.";
+var DETAIL_CACHE_TTL_MS = 10 * 60 * 1000;
+var DETAIL_TIMEOUT_MS = 6000;
+var SEARCH_TIMEOUT_MS = 12000;
+var MAX_DETAILS = 4;
+var TIME_BUDGET_MS = 9000;
+var _lastDetailCached = false;
 
 // ---------------------------------------------------------------------------
 // Rate limiting
@@ -27,7 +35,22 @@ function _getToken(request) {
   catch (e) { return ""; }
 }
 
-function _get(path, params, request) {
+function _requireToken(request) {
+  if (_getToken(request)) return true;
+  Platform.log.error(TAG, Platform.i18n.t("error.tokenRequired"));
+  return false;
+}
+
+function _isAuthError(resp, json) {
+  if (resp && (resp.code === 401 || resp.code === 403)) return true;
+  if (json && (json.status === 401 || json.status === 403)) return true;
+  var msg = json && json.message ? String(json.message) : "";
+  return msg.indexOf("You must authenticate") >= 0 ||
+    msg.indexOf("Invalid token") >= 0 ||
+    msg.indexOf("Unauthorized") >= 0;
+}
+
+function _get(path, params, request, timeoutMs) {
   var token = _getToken(request);
   _rate.minMs = Math.floor(60000 / (token ? RATE_TOKEN : RATE_ANON));
   _throttle();
@@ -47,17 +70,28 @@ function _get(path, params, request) {
   var headers = { "User-Agent": UA, "Accept": "application/json" };
   if (token) headers["Authorization"] = "Discogs token=" + token;
 
+  var timeout = Number(timeoutMs) || SEARCH_TIMEOUT_MS;
   try {
-    var text = Platform.http.getText(url, { headers: headers, readTimeoutMs: 15000 });
-    var json = JSON.parse(text);
+    var resp = Platform.http.get(url, { headers: headers, readTimeoutMs: timeout });
+    var json = JSON.parse(resp && resp.body ? resp.body : "");
+    if (_isAuthError(resp, json)) {
+      Platform.log.error(TAG, Platform.i18n.t("error.tokenInvalid"));
+      return AUTH_ERROR;
+    }
     if (json && json.message && json.message.indexOf("Too many requests") >= 0) {
       Platform.log.warn(TAG, Platform.i18n.t("error.apiRateLimited"));
       return null;
     }
+    if (resp && resp.code >= 400) return null;
     return json;
   } catch (e) {
     try {
-      return Lyrico.parseJson(Lyrico.getText(url, { headers: headers, readTimeoutMs: 15000 }));
+      var fallback = Lyrico.parseJson(Lyrico.getText(url, { headers: headers, readTimeoutMs: timeout }));
+      if (_isAuthError(null, fallback)) {
+        Platform.log.error(TAG, Platform.i18n.t("error.tokenInvalid"));
+        return AUTH_ERROR;
+      }
+      return fallback;
     } catch (e2) {
       Platform.log.warn(TAG, "GET " + path + " failed: " + String(e && e.message ? e.message : e));
       return null;
@@ -91,12 +125,12 @@ function _buildQuery(request) {
 function _searchReleases(request) {
   var q = _buildQuery(request);
   if (!q) return [];
-  var page = Math.max(1, Number(request.page || 1));
-  var pageSize = Number(request.pageSize || 20) || 20;
+  var pageSize = Math.min(100, Math.max(20, Number(request.pageSize || 20) || 20));
   var data = _get("/database/search", {
     type: "release", release_title: q.release_title, artist: q.artist,
-    per_page: pageSize, page: page, sort: "have", sort_order: "desc"
+    per_page: pageSize, page: 1, sort: "have", sort_order: "desc"
   }, request);
+  if (data === AUTH_ERROR) return AUTH_ERROR;
   var results = data ? (data.results || []) : [];
   // release_title/artist AND 查询对中文等多词 keyword 容易拆错 → 0 结果时用 q 全字段 fallback
   if (results.length === 0) {
@@ -104,18 +138,34 @@ function _searchReleases(request) {
     if (keyword) {
       var fb = _get("/database/search", {
         type: "release", q: keyword,
-        per_page: pageSize, page: page, sort: "have", sort_order: "desc"
+        per_page: pageSize, page: 1, sort: "have", sort_order: "desc"
       }, request);
+      if (fb === AUTH_ERROR) return AUTH_ERROR;
       results = fb ? (fb.results || []) : [];
     }
   }
   return results;
 }
 
-function _fetchDetail(id, request) {
+function _fetchDetail(id, request, budgetEnd) {
   if (!id) return null;
-  var d = _get("/releases/" + encodeURIComponent(String(id)), null, request);
-  return (d && !d.message) ? d : null;
+  _lastDetailCached = false;
+  var key = DETAIL_CACHE_PREFIX + String(id);
+  try {
+    var cached = Platform.cache && Platform.cache.get(key);
+    if (cached) {
+      _lastDetailCached = true;
+      return JSON.parse(cached);
+    }
+  } catch (e) {}
+  if (budgetEnd && Date.now() + _rate.minMs >= budgetEnd) return null;
+  var d = _get("/releases/" + encodeURIComponent(String(id)), null, request, DETAIL_TIMEOUT_MS);
+  if (d === AUTH_ERROR) return AUTH_ERROR;
+  if (!d || d.message) return null;
+  try {
+    if (Platform.cache) Platform.cache.set(key, JSON.stringify(d), DETAIL_CACHE_TTL_MS);
+  } catch (e) {}
+  return d;
 }
 
 // ---------------------------------------------------------------------------
@@ -212,7 +262,7 @@ function _baseFields(release, artist, albumTitle, separator, isDetail) {
     ? (Array.isArray(release.formats) ? release.formats.map(function (f) { return f.name; }) : [])
     : (Array.isArray(release.format) ? release.format : []);
 
-  return {
+  var fields = {
     title: albumTitle,
     artist: artist,
     album: albumTitle,
@@ -224,10 +274,12 @@ function _baseFields(release, artist, albumTitle, separator, isDetail) {
     catalog_number: lbl.catnos.join(separator),
     barcode: _getBarcode(release),
     country: String(release.country || ""),
-    format: formats.join(separator),
-    rating: rating.average != null ? String(rating.average) : "",
-    rating_votes: rating.count != null ? String(rating.count) : ""
+    format: formats.join(separator)
   };
+  var avg = Number(rating.average);
+  var stars = Number(rating.count) > 0 && isFinite(avg) ? Math.round(Math.max(0, Math.min(5, avg))) : 0;
+  if (stars > 0) fields.rating = String(stars);
+  return fields;
 }
 
 function _mapPreview(release, request) {
@@ -309,6 +361,13 @@ function _mapTrack(track, release, request) {
   };
 }
 
+function _searchRequest(req, pageSize) {
+  return {
+    keyword: req.keyword, title: req.title, artist: req.artist, album: req.album,
+    config: req.config, separator: req.separator, page: 1, pageSize: pageSize
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
@@ -316,20 +375,19 @@ function _mapTrack(track, release, request) {
 function searchCovers(request) {
   try {
     var req = request || {};
-    var raw = _searchReleases(req);
-    if (!raw.length) return [];
-
+    if (!_requireToken(req)) return [];
     var limit = Math.max(1, Number(req.pageSize || 5));
-    var out = [];
+    var page = Math.max(1, Number(req.page || 1));
+    var raw = _searchReleases(_searchRequest(req, Math.max(20, limit * page)));
+    if (raw === AUTH_ERROR || !raw.length) return [];
 
-    for (var i = 0; i < raw.length && out.length < limit; i++) {
-      var d = _fetchDetail(raw[i].id, req);
-      if (!d) {
-        Platform.log.warn(TAG, Platform.i18n.t("warn.detailFetchFailed", String(raw[i].id || ""), "empty response"));
-        continue;
-      }
-      var s = _mapRelease(d, req);
-      if (s && s.picUrl && s.title && s.artist && s.album) out.push(s);
+    var start = (page - 1) * limit;
+    var out = [];
+    for (var i = start; i < raw.length && out.length < limit; i++) {
+      var s = _mapPreview(raw[i], req);
+      if (!s) continue;
+      if (!s.date) { s.date = "0000"; s.fields.date = "0000"; }
+      if (s.picUrl && s.title && s.artist && s.album && s.date) out.push(s);
     }
     return out;
   } catch (e) {
@@ -341,39 +399,59 @@ function searchCovers(request) {
 function searchSongs(request) {
   try {
     var req = request || {};
-    var raw = _searchReleases(req);
-    if (!raw.length) return [];
+    if (!_requireToken(req)) return [];
+    var pageSize = Math.max(1, Number(req.pageSize || 20));
+    var page = Math.max(1, Number(req.page || 1));
+    var start = (page - 1) * pageSize;
+    var end = start + pageSize;
 
     var enrich = true;
     try { enrich = String((req.config && req.config.enrich_tracks) || "true") !== "false"; } catch (e) {}
 
-    var pageSize = Math.max(1, Number(req.pageSize || 20));
+    var raw = _searchReleases(_searchRequest(req, pageSize));
+    if (raw === AUTH_ERROR || !raw.length) return [];
+
+    if (!enrich) {
+      var previews = [];
+      for (var pi = start; pi < raw.length && previews.length < pageSize; pi++) {
+        var p = _mapPreview(raw[pi], req);
+        if (p && p.title) previews.push(p);
+      }
+      return previews;
+    }
+
+    var budgetEnd = Date.now() + TIME_BUDGET_MS;
+    var details = 0;
+    var seenTracks = 0;
     var out = [];
 
-    for (var i = 0; i < raw.length && out.length < pageSize; i++) {
-      if (!enrich) {
-        var p = _mapPreview(raw[i], req);
-        if (p && p.title) out.push(p);
-        continue;
-      }
-
-      var d = _fetchDetail(raw[i].id, req);
+    for (var i = 0; i < raw.length && seenTracks < end && out.length < pageSize; i++) {
+      if (details >= MAX_DETAILS) break;
+      var d = _fetchDetail(raw[i].id, req, budgetEnd);
+      if (d === AUTH_ERROR) return [];
       if (!d) {
         Platform.log.warn(TAG, Platform.i18n.t("warn.detailFetchFailed", String(raw[i].id || ""), "empty response"));
         continue;
       }
+      if (!_lastDetailCached) details++;
 
-      var tracklist = Array.isArray(d.tracklist) ? d.tracklist : [];
-      if (tracklist.length) {
-        for (var t = 0; t < tracklist.length && out.length < pageSize; t++) {
-          var tk = tracklist[t];
-          if (tk.type === "index" || tk.type === "heading") continue;
-          var s = _mapTrack(tk, d, req);
+      var tracklist = (Array.isArray(d.tracklist) ? d.tracklist : []).filter(function (tk) {
+        return tk && tk.type !== "index" && tk.type !== "heading";
+      });
+      if (!tracklist.length) {
+        if (seenTracks >= start && out.length < pageSize) {
+          var s2 = _mapRelease(d, req);
+          if (s2 && s2.title) out.push(s2);
+        }
+        seenTracks++;
+        continue;
+      }
+      for (var t = 0; t < tracklist.length && seenTracks < end; t++) {
+        if (seenTracks >= start && out.length < pageSize) {
+          var s = _mapTrack(tracklist[t], d, req);
           if (s && s.title) out.push(s);
         }
-      } else {
-        var s2 = _mapRelease(d, req);
-        if (s2 && s2.title) out.push(s2);
+        seenTracks++;
       }
     }
     return out;

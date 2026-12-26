@@ -63,12 +63,14 @@ function searchCovers(request) {
   if (custom) {
     sources = custom.split(/[,\s]+/).map(function (s) { return s.trim().toLowerCase(); }).filter(Boolean);
   }
-  var limit = Number(request.pageSize || 20);
+  var page = Math.max(1, Number(request.page || 1));
+  var limit = Math.max(1, Number(request.pageSize || 20));
+  var start = (page - 1) * limit;
   try {
-    var records = CovApi.search(q.album, q.artist, country, sources, limit);
+    var records = CovApi.search(q.album, q.artist, country, sources);
     if (!records || !records.length) return [];
     var out = [];
-    for (var i = 0; i < records.length && out.length < limit; i++) {
+    for (var i = start; i < records.length && out.length < limit; i++) {
       out.push(covBuildCoverResult(records[i], q, i));
     }
     return out;

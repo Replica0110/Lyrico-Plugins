@@ -203,3 +203,60 @@ test('StreetVoice cover_size invalid value falls back to original', async () => 
   const result = JSON.parse((await r.call('searchSongs', { keyword: 'hello', config: { cover_size: 'bogus' } })).raw);
   assert.equal(result[0].picUrl, COVER_BASE);
 });
+
+test('StreetVoice prefers user.profile.nickname and falls back to username', async () => {
+  const { plugin, runtime: r } = await runtime();
+  r.context.Platform.http.getText = url => {
+    if (String(url).includes('/api/v4/song/')) {
+      return JSON.stringify({
+        id: 516457, name: '測試歌曲', image: 'https://img.example/a.jpg',
+        publish_at: '2024-01-02T00:00:00+0800',
+        user: { username: 'wearewang', profile: { nickname: '老王樂隊' } },
+        lyrics: '歌詞'
+      });
+    }
+    return JSON.stringify({
+      count: 2,
+      results: [
+        { id: 516457, name: '測試歌曲', image: 'https://img.example/a.jpg', publish_at: '2024-01-02T00:00:00+0800',
+          user: { username: 'wearewang', profile: { nickname: '老王樂隊' } } },
+        { ...SEARCH_RESULTS.results[0] }
+      ]
+    });
+  };
+  const raw = (await r.call('searchSongs', { keyword: '老王樂隊' })).raw;
+  assert.deepEqual(validateFunctionResult('searchSongs', raw, plugin).errors, []);
+  const songs = JSON.parse(raw);
+  assert.equal(songs[0].artist, '老王樂隊');
+  assert.equal(songs[0].album, '測試歌曲');
+  assert.equal(songs[1].artist, 'hollyloutaiwan');
+
+  const lyrics = await r.call('getLyrics', {
+    song: { id: '516457', title: '測試歌曲', artist: '老王樂隊', album: '測試歌曲', date: '2024-01-02', fields: {} }
+  });
+  assert.equal(JSON.parse(lyrics.raw)[0].tags.ar, '老王樂隊');
+});
+
+test('StreetVoice searchCovers fills album for album-less singles and passes host validation', async () => {
+  const { plugin, runtime: r } = await runtime();
+  const results = [];
+  for (let i = 1; i <= 5; i++) {
+    results.push({
+      type: 'song', id: 800000 + i, name: '告五人單曲 ' + i,
+      image: 'https://img.example/cover' + i + '.jpg', length: 200,
+      publish_at: '2023-05-06T00:00:00+0800',
+      user: { username: 'accuse5', profile: { nickname: '告五人' } }
+    });
+  }
+  r.context.Platform.http.getText = () => JSON.stringify({ count: 5, results });
+  const raw = (await r.call('searchCovers', { keyword: '告五人' })).raw;
+  const checked = validateFunctionResult('searchCovers', raw, plugin);
+  assert.deepEqual(checked.errors, [], JSON.stringify(checked.errors));
+  const covers = JSON.parse(raw);
+  assert.equal(covers.length, 5);
+  for (const c of covers) {
+    assert.equal(c.artist, '告五人');
+    assert.equal(c.album, c.title);
+    assert.equal(c.date, '2023-05-06');
+  }
+});

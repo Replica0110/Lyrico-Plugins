@@ -20,6 +20,7 @@
       "title": "@config.user_token.title",
       "summary": "@config.user_token.summary",
       "type": "password",
+      "required": true,
       "defaultValue": ""
     },
     {

@@ -153,7 +153,7 @@ CovApi.normalizeDate = function (raw) {
  * 用户在 config.sources 指定了源时：查 /api/info（带缓存）精确校验源与国家，
  * 超过 activeSourceLimit 则分批（用户主动选择更多源，接受更慢）。
  */
-CovApi.search = function (album, artist, country, sources, limit) {
+CovApi.search = function (album, artist, country, sources) {
   var a = CovApi.safeTerm(album);
   if (!a) return [];
   var hasCustomSources = !!(sources && sources.length);
@@ -190,7 +190,7 @@ CovApi.search = function (album, artist, country, sources, limit) {
   }
   if (!found) countryCode = "us";
 
-  var batchLimit = Number((info && info.activeSourceLimit) || limit || CovApi.FALLBACK_BATCH_LIMIT);
+  var batchLimit = Number(info && info.activeSourceLimit) || CovApi.FALLBACK_BATCH_LIMIT;
   if (!batchLimit || batchLimit < 1) batchLimit = CovApi.FALLBACK_BATCH_LIMIT;
 
   var results = [];

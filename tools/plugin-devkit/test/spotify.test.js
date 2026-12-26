@@ -24,6 +24,7 @@ const SEARCH_GQL = {
           artists: { items: [{ profile: { name: 'Jay Chou' } }] },
           album: {
             name: 'Fantasy',
+            date: { year: 2001, month: 7, day: 1 },
             coverArt: { sources: [
               { url: 'https://i.scdn.co/img/small.jpg', width: 300 },
               { url: 'https://i.scdn.co/img/large.jpg', width: 640 }
@@ -49,6 +50,7 @@ const SEARCH_V2_GQL = {
           artists: { items: [{ profile: { name: 'Jay Chou' } }] },
           album: {
             name: 'Fantasy',
+            releaseDate: '2001-07-01',
             coverArt: { sources: [
               { url: 'https://i.scdn.co/img/v2.jpg', width: 300 }
             ] }
@@ -242,14 +244,44 @@ test('Spotify getLyrics returns [] when token fetch fails', async () => {
 });
 
 test('Spotify searchCovers requires a cover on the search hit', async () => {
-  const { runtime: r } = await runtime();
+  const { plugin, runtime: r } = await runtime();
   const noCover = { data: { search: { tracks: { items: [{ track: { id: 't1', name: 'NoCover', artists: { items: [{ profile: { name: 'A' } }] }, album: { name: 'Al', coverArt: { sources: [] } } } }] } } } };
   mockAll(r, { search: noCover });
   const covers = JSON.parse((await r.call('searchCovers', { keyword: 'x', config: { sp_dc: 'cookie' } })).raw);
   assert.equal(covers.length, 0);
 
   mockAll(r, { search: SEARCH_GQL });
-  const covers2 = JSON.parse((await r.call('searchCovers', { keyword: 'x', config: { sp_dc: 'cookie' } })).raw);
+  const raw2 = (await r.call('searchCovers', { keyword: 'x', config: { sp_dc: 'cookie' } })).raw;
+  assert.deepEqual(validateFunctionResult('searchCovers', raw2, plugin).errors, []);
+  const covers2 = JSON.parse(raw2);
   assert.equal(covers2.length, 1);
   assert.equal(covers2[0].picUrl, 'https://i.scdn.co/img/large.jpg');
+});
+
+test('Spotify searchCovers passes host validation with dates for both GraphQL shapes', async () => {
+  const { plugin, runtime: r } = await runtime();
+
+  mockAll(r, { search: SEARCH_GQL });
+  const gqlRaw = (await r.call('searchCovers', { keyword: 'Sunny Day', config: { sp_dc: 'cookie' } })).raw;
+  const gqlChecked = validateFunctionResult('searchCovers', gqlRaw, plugin);
+  assert.deepEqual(gqlChecked.errors, [], JSON.stringify(gqlChecked.errors));
+  assert.equal(gqlChecked.parsed.length, 1);
+  assert.equal(gqlChecked.parsed[0].date, '2001-07-01');
+  assert.equal(gqlChecked.parsed[0].picUrl, 'https://i.scdn.co/img/large.jpg');
+
+  mockAll(r, { search: SEARCH_V2_GQL });
+  const v2Raw = (await r.call('searchCovers', { keyword: 'Sunny Day', config: { sp_dc: 'cookie' } })).raw;
+  const v2Checked = validateFunctionResult('searchCovers', v2Raw, plugin);
+  assert.deepEqual(v2Checked.errors, [], JSON.stringify(v2Checked.errors));
+  assert.equal(v2Checked.parsed.length, 1);
+  assert.equal(v2Checked.parsed[0].date, '2001-07-01');
+  assert.equal(v2Checked.parsed[0].picUrl, 'https://i.scdn.co/img/v2.jpg');
+
+  const noDate = JSON.parse(JSON.stringify(SEARCH_GQL));
+  delete noDate.data.search.tracks.items[0].track.album.date;
+  mockAll(r, { search: noDate });
+  const fallbackRaw = (await r.call('searchCovers', { keyword: 'Sunny Day', config: { sp_dc: 'cookie' } })).raw;
+  const fallbackChecked = validateFunctionResult('searchCovers', fallbackRaw, plugin);
+  assert.deepEqual(fallbackChecked.errors, [], JSON.stringify(fallbackChecked.errors));
+  assert.equal(fallbackChecked.parsed[0].date, '0000');
 });

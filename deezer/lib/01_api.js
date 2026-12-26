@@ -7,7 +7,7 @@ DeezerApi.SEARCH_URL = "https://api.deezer.com/search";
 DeezerApi.AUTH_URL = "https://auth.deezer.com/login/arl?jo=p&rto=c&i=c";
 DeezerApi.PIPE_URL = "https://pipe.deezer.com/api";
 DeezerApi.JWT_TTL_MS = 3.5 * 60 * 1000;
-DeezerApi.JWT_CACHE_KEY = "deezer.jwt.v1";
+DeezerApi.JWT_CACHE_PREFIX = "deezer.jwt.v2.";
 
 // GraphQL 查询：完整版（含 copyright/writers）+ minimal 降级（schema 缺字段时用）
 DeezerApi.LYRICS_QUERY = "query SynchronizedTrackLyrics($trackId: String!) {" +
@@ -40,18 +40,31 @@ DeezerApi.postJson = function(url, body, extraHeaders) {
 
 // JWT 双层缓存：内存加速 + Platform.cache 跨实例持久化
 
+DeezerApi.jwtCacheKey = function(arl) {
+  if (!arl) return "";
+  try {
+    if (Platform.crypto && typeof Platform.crypto.md5 === "function") {
+      return this.JWT_CACHE_PREFIX + Platform.crypto.md5("deezer.arl.v1\0" + String(arl));
+    }
+  } catch (_) {}
+  return "";
+};
+
 DeezerApi.memoryJwt = null;
+DeezerApi.memoryJwtKey = "";
 DeezerApi.memoryJwtUntil = 0;
 
-DeezerApi.getCachedJwt = function() {
+DeezerApi.getCachedJwt = function(key) {
+  if (!key) return null;
   var now = Date.now();
-  if (this.memoryJwt && now < this.memoryJwtUntil) return this.memoryJwt;
+  if (this.memoryJwtKey === key && this.memoryJwt && now < this.memoryJwtUntil) return this.memoryJwt;
   try {
-    var cached = Platform.cache && Platform.cache.get(this.JWT_CACHE_KEY);
+    var cached = Platform.cache && Platform.cache.get(key);
     if (cached) {
       var obj = JSON.parse(cached);
       if (obj.jwt && obj.until && now < obj.until) {
         this.memoryJwt = obj.jwt;
+        this.memoryJwtKey = key;
         this.memoryJwtUntil = obj.until;
         return obj.jwt;
       }
@@ -60,19 +73,22 @@ DeezerApi.getCachedJwt = function() {
   return null;
 };
 
-DeezerApi.saveCachedJwt = function(jwt) {
+DeezerApi.saveCachedJwt = function(jwt, key) {
   var until = Date.now() + this.JWT_TTL_MS;
   this.memoryJwt = jwt;
+  this.memoryJwtKey = key || "";
   this.memoryJwtUntil = until;
   try {
-    if (Platform.cache) Platform.cache.set(this.JWT_CACHE_KEY, JSON.stringify({ jwt: jwt, until: until }), this.JWT_TTL_MS);
+    if (key && Platform.cache) Platform.cache.set(key, JSON.stringify({ jwt: jwt, until: until }), this.JWT_TTL_MS);
   } catch (_) {}
 };
 
-DeezerApi.clearJwt = function() {
+DeezerApi.clearJwt = function(key) {
+  if (key && this.memoryJwtKey && this.memoryJwtKey !== key) return;
   this.memoryJwt = null;
+  this.memoryJwtKey = "";
   this.memoryJwtUntil = 0;
-  try { if (Platform.cache) Platform.cache.remove(this.JWT_CACHE_KEY); } catch (_) {}
+  try { if (key && Platform.cache) Platform.cache.remove(key); } catch (_) {}
 };
 
 /** 用 arl cookie 换 JWT；arl 无效返回 null（HTTP 401）*/
@@ -87,7 +103,7 @@ DeezerApi.fetchJwt = function(arl) {
     });
     var jwt = resp && (resp.jwt || (resp.results && resp.results.jwt));
     if (typeof jwt === "string" && jwt.length > 10) {
-      this.saveCachedJwt(jwt);
+      this.saveCachedJwt(jwt, this.jwtCacheKey(arl));
       return jwt;
     }
   } catch (_) {}
@@ -95,8 +111,9 @@ DeezerApi.fetchJwt = function(arl) {
 };
 
 DeezerApi.ensureJwt = function(arl) {
-  var cached = this.getCachedJwt();
-  if (cached) return cached;
+  var key = this.jwtCacheKey(arl);
+  var cached = key ? this.getCachedJwt(key) : null;
+  if (cached && (!this.memoryJwtKey || this.memoryJwtKey === key)) return cached;
   return this.fetchJwt(arl);
 };
 
@@ -104,7 +121,7 @@ DeezerApi.ensureJwt = function(arl) {
 DeezerApi.search = function(keyword, pageSize, offset) {
   var url = this.SEARCH_URL + "?q=" + encodeURIComponent(String(keyword || "")) +
     "&limit=" + Number(pageSize || 20) +
-    "&offset=" + Number(offset || 0);
+    "&index=" + Math.max(0, Number(offset || 0));
   var data = this.getJson(url);
   return data && Array.isArray(data.data) ? data.data : [];
 };
@@ -143,6 +160,7 @@ DeezerApi.postPipe = function(jwt, query, variables) {
 DeezerApi.fetchLyrics = function(trackId, arl) {
   if (!arl) return null;
 
+  var key = this.jwtCacheKey(arl);
   var jwt = this.ensureJwt(arl);
   if (!jwt) return null;
 
@@ -161,8 +179,9 @@ DeezerApi.fetchLyrics = function(trackId, arl) {
 
   var first = doFetch(this.LYRICS_QUERY);
   if (!first) return null;
-  if (first.expired) {
-    this.clearJwt();
+    if (first.expired) {
+      this.clearJwt(key);
+
     jwt = this.fetchJwt(arl);
     if (!jwt) return null;
     first = doFetch(this.LYRICS_QUERY);
@@ -174,8 +193,9 @@ DeezerApi.fetchLyrics = function(trackId, arl) {
   if (result.errors) {
     var second = doFetch(this.LYRICS_QUERY_MINIMAL);
     if (!second) return null;
-    if (second.expired) {
-      this.clearJwt();
+      if (second.expired) {
+        this.clearJwt(key);
+
       jwt = this.fetchJwt(arl);
       if (!jwt) return null;
       second = doFetch(this.LYRICS_QUERY_MINIMAL);

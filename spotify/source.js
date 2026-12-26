@@ -280,6 +280,17 @@ function spotifyLargestImage(sources) {
   return best;
 }
 
+function spotifyAlbumDate(albumNode, node) {
+  var d = (albumNode && (albumNode.date || albumNode.releaseDate)) || (node && (node.date || node.releaseDate));
+  if (d && typeof d === "object") {
+    var y = Number(d.year) || 0;
+    var m = Number(d.month) || 0;
+    var day = Number(d.day) || 0;
+    return y ? (String(y) + (m ? "-" + Lyrico.pad2(m) : "") + (day ? "-" + Lyrico.pad2(day) : "")) : "";
+  }
+  return Lyrico.normalizeDate(d) || "";
+}
+
 function spotifyParseSearch(json) {
   var data = json && json.data;
   if (!data) return null;
@@ -326,7 +337,7 @@ function spotifyParseSearch(json) {
     if (node.duration && node.duration.totalMilliseconds) {
       duration = Number(node.duration.totalMilliseconds) || 0;
     }
-    return { id: id, title: title, artists: artists, album: album, cover: albumCover, duration: duration };
+    return { id: id, title: title, artists: artists, album: album, cover: albumCover, duration: duration, date: spotifyAlbumDate(albumNode, node) };
   }
   return null;
 }
@@ -440,12 +451,13 @@ function searchSongs(request) {
     artist: (hit.artists || []).join(" / ") || queryArtist,
     album: hit.album || "",
     duration: hit.duration || 0,
-    date: "",
+    date: hit.date || "0000",
     picUrl: hit.cover || "",
     fields: {
       title: hit.title || queryTitle,
       artist: (hit.artists || []).join(" / ") || queryArtist,
       album: hit.album || "",
+      date: hit.date || "0000",
       cover_url: hit.cover || ""
     },
     internal: { spotify_id: String(hit.id) }
@@ -469,11 +481,13 @@ function searchCovers(request) {
     title: hit.title || queryTitle,
     artist: (hit.artists || []).join(" / ") || queryArtist,
     album: hit.album || "",
+    date: hit.date || "0000",
     picUrl: hit.cover,
     fields: {
       title: hit.title || queryTitle,
       artist: (hit.artists || []).join(" / ") || queryArtist,
       album: hit.album || "",
+      date: hit.date || "0000",
       cover_url: hit.cover
     },
     internal: { spotify_id: String(hit.id) }

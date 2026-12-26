@@ -25,12 +25,13 @@ SvPlugin.coverUrl = function(url, size) {
 SvPlugin.mapSong = function(item, request) {
   if (!item || !item.id) return null;
   var user = item.user || {};
+  var profile = user.profile || {};
   var albumObj = item.album || {};
   return {
     id: String(item.id),
     title: item.name || "",
-    artist: String(user.username || user.name || ""),
-    album: albumObj.name || "",
+    artist: String(profile.nickname || user.name || user.username || ""),
+    album: albumObj.name || item.name || "",
     duration: (Number(item.length) || 0) * 1000,
     picUrl: SvPlugin.coverUrl(item.image, SvPlugin.getCoverSize(request)),
     date: (item.publish_at || item.created_at || "").substring(0, 10),
@@ -60,7 +61,7 @@ function searchSongs(request) {
 
 function searchCovers(request) {
   return searchSongs(Object.assign({}, request, { pageSize: 5 })).filter(function(s) {
-    return s.picUrl && s.title && s.artist;
+    return s.picUrl && s.title && s.artist && s.album && s.date;
   });
 }
 
