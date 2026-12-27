@@ -285,3 +285,16 @@ test('Spotify searchCovers passes host validation with dates for both GraphQL sh
   assert.deepEqual(fallbackChecked.errors, [], JSON.stringify(fallbackChecked.errors));
   assert.equal(fallbackChecked.parsed[0].date, '0000');
 });
+
+test('Spotify searchSongs leaves date empty when the API has no release date', async () => {
+  const { plugin, runtime: r } = await runtime();
+  const noDate = JSON.parse(JSON.stringify(SEARCH_GQL));
+  delete noDate.data.search.tracks.items[0].track.album.date;
+  mockAll(r, { search: noDate });
+  const raw = (await r.call('searchSongs', { title: 'Sunny Day', artist: 'Jay Chou', config: { sp_dc: 'cookie' } })).raw;
+  assert.deepEqual(validateFunctionResult('searchSongs', raw, plugin).errors, []);
+  const songs = JSON.parse(raw);
+  assert.equal(songs.length, 1);
+  assert.equal(songs[0].date, '');
+  assert.equal('date' in songs[0].fields, false);
+});

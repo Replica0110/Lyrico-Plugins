@@ -40,23 +40,28 @@ async function runtime() {
   return { plugin, runtime: await createRuntime(plugin) };
 }
 
-function mockHttp(r, { previews = [searchPreview(101), searchPreview(102)], authOk = true } = {}) {
-  const calls = { search: 0, details: 0, urls: [] };
+function mockHttp(r, { previews = [searchPreview(101), searchPreview(102)], authOk = true, detailTrackCount = 12 } = {}) {
+  const calls = { search: 0, details: 0, urls: [], pages: [] };
   r.context.Platform.http.get = (url, opts) => {
     const u = new URL(url);
     calls.urls.push(url);
-    if (u.pathname === '/database/search') calls.search++;
+    if (u.pathname === '/database/search') {
+      calls.search++;
+      calls.pages.push(Number(u.searchParams.get('page')) || 1);
+    }
     const authorized = opts.headers['Authorization'] === 'Discogs token=' + TOKEN;
     if (!authOk || !authorized) {
       return { code: 401, body: JSON.stringify({ message: 'You must authenticate to access this resource.', status: 401 }) };
     }
     if (u.pathname === '/database/search') {
-      return ok({ results: previews });
+      const perPage = Number(u.searchParams.get('per_page')) || 20;
+      const p = Math.max(1, Number(u.searchParams.get('page')) || 1);
+      return ok({ results: previews.slice((p - 1) * perPage, p * perPage) });
     }
     const m = u.pathname.match(/^\/releases\/(\d+)$/);
     if (m) {
       calls.details++;
-      return ok(releaseDetail(Number(m[1])));
+      return ok(releaseDetail(Number(m[1]), detailTrackCount));
     }
     throw new Error('Unexpected GET: ' + url);
   };
@@ -154,4 +159,45 @@ test('Discogs bounds detail lookups for large result pages', async () => {
   assert.ok(calls.details <= 4, 'detail requests should be capped');
   assert.ok(JSON.parse(raw).length >= 20);
   assert.ok(elapsed < 12000, 'call must finish within the host 15s limit');
+});
+
+test('Discogs enrich mode continues from actual progress across many single-track releases', async () => {
+  const { plugin, runtime: r } = await runtime();
+  const previews = Array.from({ length: 10 }, (_, i) => searchPreview(300 + i));
+  const calls = mockHttp(r, { previews, detailTrackCount: 1 });
+  const ids = [];
+  for (let page = 1; page <= 4; page++) {
+    const raw = (await r.call('searchSongs', {
+      keyword: 'many-releases', config: { user_token: TOKEN }, page, pageSize: 10
+    })).raw;
+    assert.deepEqual(validateFunctionResult('searchSongs', raw, plugin).errors, []);
+    const batch = JSON.parse(raw);
+    if (!batch.length) break;
+    ids.push(...batch.map(s => s.id));
+  }
+  assert.equal(ids.length, 10);
+  assert.equal(new Set(ids).size, 10, 'no duplicated tracks across pages');
+  assert.deepEqual(ids, previews.map(p => p.id + '-1'));
+  assert.ok(calls.details >= 10, 'details must still be rate-limited and fetched');
+});
+
+test('Discogs preview mode follows upstream page numbers', async () => {
+  const { plugin, runtime: r } = await runtime();
+  const previews = Array.from({ length: 25 }, (_, i) => searchPreview(400 + i));
+  const calls = mockHttp(r, { previews });
+  const ids = [];
+  for (let page = 1; page <= 4; page++) {
+    const raw = (await r.call('searchSongs', {
+      keyword: 'preview-pages', config: { user_token: TOKEN, enrich_tracks: 'false' }, page, pageSize: 10
+    })).raw;
+    assert.deepEqual(validateFunctionResult('searchSongs', raw, plugin).errors, []);
+    const batch = JSON.parse(raw);
+    if (!batch.length) break;
+    ids.push(...batch.map(s => s.id));
+  }
+  assert.deepEqual(calls.pages, [1, 2, 3, 4], 'preview mode must request successive upstream pages');
+  assert.equal(ids.length, 25);
+  assert.equal(new Set(ids).size, 25, 'no duplicated previews across pages');
+  assert.deepEqual(ids, previews.map(p => String(p.id)));
+  assert.equal(calls.details, 0);
 });

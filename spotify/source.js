@@ -451,13 +451,12 @@ function searchSongs(request) {
     artist: (hit.artists || []).join(" / ") || queryArtist,
     album: hit.album || "",
     duration: hit.duration || 0,
-    date: hit.date || "0000",
+    date: hit.date || "",
     picUrl: hit.cover || "",
     fields: {
       title: hit.title || queryTitle,
       artist: (hit.artists || []).join(" / ") || queryArtist,
       album: hit.album || "",
-      date: hit.date || "0000",
       cover_url: hit.cover || ""
     },
     internal: { spotify_id: String(hit.id) }
