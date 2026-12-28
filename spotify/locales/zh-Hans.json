@@ -1,5 +1,5 @@
 {
-  "plugin.description": "Spotify 歌词源：通过 Spotify 获取同步与纯文本歌词（需要 sp_dc Cookie）\n贡献者：BingoKingo",
+  "plugin.description": "Spotify 搜索源：通过 Spotify 获取歌曲信息、专辑封面与同步/纯文本歌词（需要 sp_dc Cookie）\n贡献者：BingoKingo",
   "config.sp_dc.title": "sp_dc Cookie",
-  "config.sp_dc.summary": "用于歌词请求鉴权的 Spotify sp_dc Cookie"
+  "config.sp_dc.summary": "用于 Spotify 请求鉴权的 sp_dc Cookie"
 }
