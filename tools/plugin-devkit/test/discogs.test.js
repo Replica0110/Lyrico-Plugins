@@ -40,20 +40,22 @@ async function runtime() {
   return { plugin, runtime: await createRuntime(plugin) };
 }
 
-function mockHttp(r, { previews = [searchPreview(101), searchPreview(102)], authOk = true, detailTrackCount = 12 } = {}) {
-  const calls = { search: 0, details: 0, urls: [], pages: [] };
+function mockHttp(r, { previews = [searchPreview(101), searchPreview(102)], authOk = true, detailTrackCount = 12, qOnly = false } = {}) {
+  const calls = { search: 0, details: 0, urls: [], pages: [], modes: [] };
   r.context.Platform.http.get = (url, opts) => {
     const u = new URL(url);
     calls.urls.push(url);
     if (u.pathname === '/database/search') {
       calls.search++;
       calls.pages.push(Number(u.searchParams.get('page')) || 1);
+      calls.modes.push(u.searchParams.get('q') ? 'q' : 'structured');
     }
     const authorized = opts.headers['Authorization'] === 'Discogs token=' + TOKEN;
     if (!authOk || !authorized) {
       return { code: 401, body: JSON.stringify({ message: 'You must authenticate to access this resource.', status: 401 }) };
     }
     if (u.pathname === '/database/search') {
+      if (qOnly && !u.searchParams.get('q')) return ok({ results: [] });
       const perPage = Number(u.searchParams.get('per_page')) || 20;
       const p = Math.max(1, Number(u.searchParams.get('page')) || 1);
       return ok({ results: previews.slice((p - 1) * perPage, p * perPage) });
@@ -200,4 +202,54 @@ test('Discogs preview mode follows upstream page numbers', async () => {
   assert.equal(new Set(ids).size, 25, 'no duplicated previews across pages');
   assert.deepEqual(ids, previews.map(p => String(p.id)));
   assert.equal(calls.details, 0);
+});
+
+test('Discogs enrich mode continues across upstream pages for 25 single-track releases', async () => {
+  const { plugin, runtime: r } = await runtime();
+  const previews = Array.from({ length: 25 }, (_, i) => searchPreview(500 + i));
+  const calls = mockHttp(r, { previews, detailTrackCount: 1 });
+  const ids = [];
+  for (let page = 1; page <= 10; page++) {
+    const before = calls.details;
+    const raw = (await r.call('searchSongs', {
+      keyword: 'many-releases-25', config: { user_token: TOKEN }, page, pageSize: 10
+    })).raw;
+    assert.deepEqual(validateFunctionResult('searchSongs', raw, plugin).errors, []);
+    assert.ok(calls.details - before <= 4, 'each call must stay within MAX_DETAILS=4');
+    const batch = JSON.parse(raw);
+    if (!batch.length) break;
+    ids.push(...batch.map(s => s.id));
+  }
+  assert.equal(ids.length, 25);
+  assert.equal(new Set(ids).size, 25, 'no duplicated tracks across upstream pages');
+  assert.deepEqual(ids, previews.map(p => p.id + '-1'));
+  assert.ok(calls.pages.includes(2) && calls.pages.includes(3), 'must request successive upstream pages');
+  assert.equal(calls.details, 25, 'rate-limited detail fetches must still occur');
+});
+
+test('Discogs q fallback is reused across pages in both enrich and preview modes', async () => {
+  for (const enrich of [true, false]) {
+    const { plugin, runtime: r } = await runtime();
+    const previews = Array.from({ length: 25 }, (_, i) => searchPreview(600 + i));
+    const calls = mockHttp(r, { previews, detailTrackCount: 1, qOnly: true });
+    const ids = [];
+    for (let page = 1; page <= 10; page++) {
+      const raw = (await r.call('searchSongs', {
+        keyword: 'q-only-releases',
+        config: { user_token: TOKEN, enrich_tracks: enrich ? 'true' : 'false' },
+        page, pageSize: 10
+      })).raw;
+      assert.deepEqual(validateFunctionResult('searchSongs', raw, plugin).errors, []);
+      const batch = JSON.parse(raw);
+      if (!batch.length) break;
+      ids.push(...batch.map(s => s.id));
+    }
+    assert.equal(ids.length, 25, `q-only ${enrich ? 'enrich' : 'preview'} mode must return all 25 results`);
+    assert.equal(new Set(ids).size, 25, `q-only ${enrich ? 'enrich' : 'preview'} mode must not repeat results`);
+    assert.deepEqual(ids, previews.map(p => enrich ? p.id + '-1' : String(p.id)));
+    assert.ok(calls.modes.length > 1 && calls.modes.slice(1).every(m => m === 'q'),
+      `q-only ${enrich ? 'enrich' : 'preview'} mode must keep using q on later pages: ${JSON.stringify(calls.modes)}`);
+    if (enrich) assert.ok(calls.pages.includes(2), 'enrich mode must advance upstream pages');
+    else assert.deepEqual(calls.pages, [1, 1, 2, 3, 4], 'preview mode must advance upstream pages after q fallback');
+  }
 });

@@ -8,8 +8,9 @@ var TAG = "Discogs";
 var AUTH_ERROR = { authError: true };
 var DETAIL_CACHE_PREFIX = "discogs.release.v1.";
 var DETAIL_CACHE_TTL_MS = 10 * 60 * 1000;
-var CURSOR_PREFIX = "discogs.cursor.v1.";
-var CURSOR_TTL_MS = 10 * 60 * 1000;
+var CURSOR_PREFIX = "discogs.cursor.v2.";
+var QUERY_MODE_PREFIX = "discogs.query.v2.";
+var STATE_TTL_MS = 10 * 60 * 1000;
 var DETAIL_TIMEOUT_MS = 6000;
 var SEARCH_TIMEOUT_MS = 12000;
 var MAX_DETAILS = 4;
@@ -52,33 +53,42 @@ function _isAuthError(resp, json) {
     msg.indexOf("Unauthorized") >= 0;
 }
 
+function _querySignature(req, pageSize) {
+  if (!Platform.crypto || typeof Platform.crypto.md5 !== "function") return "";
+  var parts = [
+    String(req.keyword || ""), String(req.title || ""), String(req.artist || ""),
+    String(req.album || ""), Platform.crypto.md5("discogs.token.v1\0" + _getToken(req))
+  ];
+  if (pageSize) parts.push(Number(pageSize) || 0);
+  return Platform.crypto.md5(JSON.stringify(parts));
+}
+
 function _cursorKey(req, pageSize) {
   try {
-    if (!Platform.crypto || typeof Platform.crypto.md5 !== "function") return "";
-    var sig = JSON.stringify([
-      String(req.keyword || ""), String(req.title || ""), String(req.artist || ""),
-      String(req.album || ""), Number(pageSize) || 0,
-      Platform.crypto.md5("discogs.token.v1\0" + _getToken(req))
-    ]);
-    return CURSOR_PREFIX + Platform.crypto.md5(sig);
+    var sig = _querySignature(req, pageSize);
+    return sig ? CURSOR_PREFIX + sig : "";
   } catch (e) { return ""; }
 }
 
-function _getCursor(key) {
+function _queryModeKey(req) {
+  try {
+    var sig = _querySignature(req);
+    return sig ? QUERY_MODE_PREFIX + sig : "";
+  } catch (e) { return ""; }
+}
+
+function _getJsonCache(key) {
   if (!key) return null;
   try {
     var raw = Platform.cache && Platform.cache.get(key);
-    if (!raw) return null;
-    var obj = JSON.parse(raw);
-    if (obj && typeof obj.offset === "number" && obj.offset >= 0) return obj.offset;
-  } catch (e) {}
-  return null;
+    return raw ? JSON.parse(raw) : null;
+  } catch (e) { return null; }
 }
 
-function _setCursor(key, offset) {
+function _setJsonCache(key, value) {
   if (!key) return;
   try {
-    if (Platform.cache) Platform.cache.set(key, JSON.stringify({ offset: offset }), CURSOR_TTL_MS);
+    if (Platform.cache) Platform.cache.set(key, JSON.stringify(value), STATE_TTL_MS);
   } catch (e) {}
 }
 
@@ -154,30 +164,38 @@ function _buildQuery(request) {
   return null;
 }
 
-function _searchReleases(request) {
+function _searchPageOnce(request, page, perPage, useQ) {
   var q = _buildQuery(request);
-  if (!q) return [];
-  var pageSize = Math.min(100, Math.max(1, Number(request.pageSize || 20) || 20));
-  var page = Math.max(1, Number(request.page || 1));
-  var data = _get("/database/search", {
-    type: "release", release_title: q.release_title, artist: q.artist,
-    per_page: pageSize, page: page, sort: "have", sort_order: "desc"
-  }, request);
-  if (data === AUTH_ERROR) return AUTH_ERROR;
-  var results = data ? (data.results || []) : [];
-  // release_title/artist AND 查询对中文等多词 keyword 容易拆错 → 0 结果时用 q 全字段 fallback
-  if (results.length === 0 && page === 1) {
-    var keyword = String((request && (request.keyword || request.title)) || "").trim();
-    if (keyword) {
-      var fb = _get("/database/search", {
-        type: "release", q: keyword,
-        per_page: pageSize, page: 1, sort: "have", sort_order: "desc"
-      }, request);
-      if (fb === AUTH_ERROR) return AUTH_ERROR;
-      results = fb ? (fb.results || []) : [];
-    }
+  if (!q) return { results: [] };
+  var params = useQ
+    ? { type: "release", q: String((request && (request.keyword || request.title)) || "").trim(),
+        per_page: perPage, page: page, sort: "have", sort_order: "desc" }
+    : { type: "release", release_title: q.release_title, artist: q.artist,
+        per_page: perPage, page: page, sort: "have", sort_order: "desc" };
+  var data = _get("/database/search", params, request);
+  if (data === AUTH_ERROR) return { authError: true };
+  return { results: data ? (data.results || []) : [] };
+}
+
+function _resolveQueryMode(request, page, perPage, mode) {
+  var modeKey = _queryModeKey(request);
+  if (mode !== null && mode !== undefined) {
+    var res = _searchPageOnce(request, page, perPage, mode);
+    return { results: res.results || [], authError: res.authError, useQ: Boolean(mode) };
   }
-  return results;
+  var structured = _searchPageOnce(request, page, perPage, false);
+  if (structured.authError) return { authError: true };
+  if (structured.results.length) {
+    _setJsonCache(modeKey, { useQ: false });
+    return { results: structured.results, useQ: false };
+  }
+  // release_title/artist AND 查询对中文等多词 keyword 容易拆错 → 0 结果时用 q 全字段 fallback
+  var keyword = String((request && (request.keyword || request.title)) || "").trim();
+  if (!keyword) return { results: [], useQ: false };
+  var fb = _searchPageOnce(request, page, perPage, true);
+  if (fb.authError) return { authError: true };
+  _setJsonCache(modeKey, { useQ: true });
+  return { results: fb.results || [], useQ: true };
 }
 
 function _fetchDetail(id, request, budgetEnd) {
@@ -394,13 +412,6 @@ function _mapTrack(track, release, request) {
   };
 }
 
-function _searchRequest(req, pageSize, page) {
-  return {
-    keyword: req.keyword, title: req.title, artist: req.artist, album: req.album,
-    config: req.config, separator: req.separator, page: page || 1, pageSize: pageSize
-  };
-}
-
 // ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
@@ -411,13 +422,14 @@ function searchCovers(request) {
     if (!_requireToken(req)) return [];
     var limit = Math.max(1, Number(req.pageSize || 5));
     var page = Math.max(1, Number(req.page || 1));
-    var raw = _searchReleases(_searchRequest(req, Math.max(20, limit * page)));
-    if (raw === AUTH_ERROR || !raw.length) return [];
+    var mode = _getJsonCache(_queryModeKey(req));
+    var res = _resolveQueryMode(req, 1, Math.max(20, limit * page), mode ? mode.useQ : null);
+    if (res.authError || !res.results.length) return [];
 
     var start = (page - 1) * limit;
     var out = [];
-    for (var i = start; i < raw.length && out.length < limit; i++) {
-      var s = _mapPreview(raw[i], req);
+    for (var i = start; i < res.results.length && out.length < limit; i++) {
+      var s = _mapPreview(res.results[i], req);
       if (!s) continue;
       if (!s.date) { s.date = "0000"; s.fields.date = "0000"; }
       if (s.picUrl && s.title && s.artist && s.album && s.date) out.push(s);
@@ -439,35 +451,52 @@ function searchSongs(request) {
     var enrich = true;
     try { enrich = String((req.config && req.config.enrich_tracks) || "true") !== "false"; } catch (e) {}
 
+    var modeKey = _queryModeKey(req);
+    var cachedMode = _getJsonCache(modeKey);
     if (!enrich) {
-      var rawPrev = _searchReleases(_searchRequest(req, pageSize, page));
-      if (rawPrev === AUTH_ERROR || !rawPrev.length) return [];
+      var resPrev = _resolveQueryMode(req, page, pageSize, cachedMode ? cachedMode.useQ : null);
+      if (resPrev.authError || !resPrev.results.length) return [];
       var previews = [];
-      for (var pi = 0; pi < rawPrev.length && previews.length < pageSize; pi++) {
-        var p = _mapPreview(rawPrev[pi], req);
+      for (var pi = 0; pi < resPrev.results.length && previews.length < pageSize; pi++) {
+        var p = _mapPreview(resPrev.results[pi], req);
         if (p && p.title) previews.push(p);
       }
       return previews;
     }
 
-    var raw = _searchReleases(_searchRequest(req, pageSize));
-    if (raw === AUTH_ERROR || !raw.length) return [];
-
     var cursorKey = _cursorKey(req, pageSize);
-    var cursor = page > 1 ? _getCursor(cursorKey) : null;
-    var start = cursor !== null ? cursor : (page - 1) * pageSize;
-    var end = start + pageSize;
+    var state = page > 1 ? _getJsonCache(cursorKey) : null;
+    if (!state || typeof state.upstreamPage !== "number") {
+      var first = _resolveQueryMode(req, 1, pageSize, cachedMode ? cachedMode.useQ : null);
+      if (first.authError) return [];
+      state = { upstreamPage: 1, releaseIdx: 0, trackIdx: 0, useQ: first.useQ };
+    }
+
     var budgetEnd = Date.now() + TIME_BUDGET_MS;
     var details = 0;
-    var seenTracks = 0;
     var out = [];
+    var guard = 0;
 
-    for (var i = 0; i < raw.length && seenTracks < end && out.length < pageSize; i++) {
+    while (out.length < pageSize && guard++ < 200) {
       if (details >= MAX_DETAILS) break;
-      var d = _fetchDetail(raw[i].id, req, budgetEnd);
+      var pageRes = _searchPageOnce(req, state.upstreamPage, pageSize, state.useQ);
+      if (pageRes.authError) return [];
+      var releases = pageRes.results;
+      if (!releases.length) break;
+      if (state.releaseIdx >= releases.length) {
+        if (Date.now() + _rate.minMs >= budgetEnd) break;
+        state.upstreamPage++;
+        state.releaseIdx = 0;
+        state.trackIdx = 0;
+        continue;
+      }
+
+      var d = _fetchDetail(releases[state.releaseIdx].id, req, budgetEnd);
       if (d === AUTH_ERROR) return [];
       if (!d) {
-        Platform.log.warn(TAG, Platform.i18n.t("warn.detailFetchFailed", String(raw[i].id || ""), "empty response"));
+        if (Date.now() + _rate.minMs >= budgetEnd || details >= MAX_DETAILS) break;
+        state.releaseIdx++;
+        state.trackIdx = 0;
         continue;
       }
       if (!_lastDetailCached) details++;
@@ -476,22 +505,25 @@ function searchSongs(request) {
         return tk && tk.type !== "index" && tk.type !== "heading";
       });
       if (!tracklist.length) {
-        if (seenTracks >= start && out.length < pageSize) {
+        if (state.trackIdx === 0) {
           var s2 = _mapRelease(d, req);
           if (s2 && s2.title) out.push(s2);
         }
-        seenTracks++;
+        state.releaseIdx++;
+        state.trackIdx = 0;
         continue;
       }
-      for (var t = 0; t < tracklist.length && seenTracks < end; t++) {
-        if (seenTracks >= start && out.length < pageSize) {
-          var s = _mapTrack(tracklist[t], d, req);
-          if (s && s.title) out.push(s);
-        }
-        seenTracks++;
+      while (state.trackIdx < tracklist.length && out.length < pageSize) {
+        var s = _mapTrack(tracklist[state.trackIdx], d, req);
+        state.trackIdx++;
+        if (s && s.title) out.push(s);
+      }
+      if (state.trackIdx >= tracklist.length) {
+        state.releaseIdx++;
+        state.trackIdx = 0;
       }
     }
-    if (out.length) _setCursor(cursorKey, start + out.length);
+    if (out.length) _setJsonCache(cursorKey, state);
     return out;
   } catch (e) {
     Platform.log.error(TAG, Platform.i18n.t("error.searchSongsFailed", String(e && e.message ? e.message : e)));
