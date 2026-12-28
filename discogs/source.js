@@ -466,10 +466,11 @@ function searchSongs(request) {
 
     var cursorKey = _cursorKey(req, pageSize);
     var state = page > 1 ? _getJsonCache(cursorKey) : null;
+    var pageRes = null;
     if (!state || typeof state.upstreamPage !== "number") {
-      var first = _resolveQueryMode(req, 1, pageSize, cachedMode ? cachedMode.useQ : null);
-      if (first.authError) return [];
-      state = { upstreamPage: 1, releaseIdx: 0, trackIdx: 0, useQ: first.useQ };
+      pageRes = _resolveQueryMode(req, 1, pageSize, cachedMode ? cachedMode.useQ : null);
+      if (pageRes.authError) return [];
+      state = { upstreamPage: 1, releaseIdx: 0, trackIdx: 0, useQ: pageRes.useQ };
     }
 
     var budgetEnd = Date.now() + TIME_BUDGET_MS;
@@ -479,13 +480,14 @@ function searchSongs(request) {
 
     while (out.length < pageSize && guard++ < 200) {
       if (details >= MAX_DETAILS) break;
-      var pageRes = _searchPageOnce(req, state.upstreamPage, pageSize, state.useQ);
+      if (!pageRes) pageRes = _searchPageOnce(req, state.upstreamPage, pageSize, state.useQ);
       if (pageRes.authError) return [];
       var releases = pageRes.results;
       if (!releases.length) break;
       if (state.releaseIdx >= releases.length) {
         if (Date.now() + _rate.minMs >= budgetEnd) break;
         state.upstreamPage++;
+        pageRes = null;
         state.releaseIdx = 0;
         state.trackIdx = 0;
         continue;

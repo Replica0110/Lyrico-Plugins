@@ -225,6 +225,18 @@ test('Discogs enrich mode continues across upstream pages for 25 single-track re
   assert.deepEqual(ids, previews.map(p => p.id + '-1'));
   assert.ok(calls.pages.includes(2) && calls.pages.includes(3), 'must request successive upstream pages');
   assert.equal(calls.details, 25, 'rate-limited detail fetches must still occur');
+
+  const searchBefore = calls.search;
+  const detailsBefore = calls.details;
+  const restarted = Date.now();
+  const repeatRaw = (await r.call('searchSongs', {
+    keyword: 'many-releases-25', config: { user_token: TOKEN }, page: 1, pageSize: 10
+  })).raw;
+  assert.deepEqual(validateFunctionResult('searchSongs', repeatRaw, plugin).errors, []);
+  assert.deepEqual(JSON.parse(repeatRaw).map(s => s.id), previews.slice(0, 10).map(p => p.id + '-1'));
+  assert.equal(calls.search - searchBefore, 1, 'repeat search must reuse the current upstream page once');
+  assert.equal(calls.details, detailsBefore, 'repeat search must hit cached details');
+  assert.ok(Date.now() - restarted < 10000, 'repeat search must not repeat throttled searches for every release');
 });
 
 test('Discogs q fallback is reused across pages in both enrich and preview modes', async () => {
