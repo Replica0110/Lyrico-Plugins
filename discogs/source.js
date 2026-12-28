@@ -467,6 +467,7 @@ function searchSongs(request) {
     var cursorKey = _cursorKey(req, pageSize);
     var state = page > 1 ? _getJsonCache(cursorKey) : null;
     var pageRes = null;
+    var pageRes = null;
     if (!state || typeof state.upstreamPage !== "number") {
       pageRes = _resolveQueryMode(req, 1, pageSize, cachedMode ? cachedMode.useQ : null);
       if (pageRes.authError) return [];
@@ -487,6 +488,7 @@ function searchSongs(request) {
       if (state.releaseIdx >= releases.length) {
         if (Date.now() + _rate.minMs >= budgetEnd) break;
         state.upstreamPage++;
+        pageRes = null;
         pageRes = null;
         state.releaseIdx = 0;
         state.trackIdx = 0;
