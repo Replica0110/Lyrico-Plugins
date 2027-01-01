@@ -69,19 +69,8 @@ LrcShare.rawGet = function (path, params, config) {
   );
 };
 
-/**
- * GET 请求：自动带 X-API-Key 和 X-LrcShare-Session。
- * catalog 端点不需要 session，直接裸调；其他端点先获取/复用 session_token。
- * 返回解析后的 JSON（{ code, data } 包裹）。
- */
-LrcShare.get = function (path, params, config) {
-  // catalog 不需要 session
-  if (path === "/catalog") {
-    return LrcShare.rawGet(path, params, config);
-  }
-
-  // 其他端点：确保有有效 session_token
-  var sessionToken = LrcShare.getCachedSession() || LrcShare.fetchSession(config);
+/** 带 session 的底层 GET：只负责拼 URL + 发请求，供 get() 首调与 419 重试复用 */
+LrcShare.getWithSession = function (path, params, config, sessionToken) {
   var headers = {
     "Accept": "application/json",
     "X-API-Key": LrcShare.API_KEY
@@ -104,6 +93,37 @@ LrcShare.get = function (path, params, config) {
       readTimeoutMs: config.timeout
     })
   );
+};
+
+/**
+ * GET 请求：自动带 X-API-Key 和 X-LrcShare-Session。
+ * catalog 端点不需要 session，直接裸调；其他端点先获取/复用 session_token。
+ * 返回解析后的 JSON（{ code, data } 包裹）。
+ */
+LrcShare.get = function (path, params, config) {
+  // catalog 不需要 session
+  if (path === "/catalog") {
+    return LrcShare.rawGet(path, params, config);
+  }
+
+  // 其他端点：确保有有效 session_token
+  var sessionToken = LrcShare.getCachedSession() || LrcShare.fetchSession(config);
+  var response = LrcShare.getWithSession(path, params, config, sessionToken);
+
+  // 419 = 服务端判定会话失效。本地只按 expiresAt 推算 24h，设备时钟偏差 / API Key 更换 /
+  // 服务端提前失效都会让缓存看着有效、实际已废，此时清缓存重拉 catalog 换新 token 重试一次；
+  // 仍 419 就如实返回，交给上层展示错误。
+  if (response && response.code === 419) {
+    if (Platform.cache && typeof Platform.cache.remove === "function") {
+      Platform.cache.remove(LrcShare.SESSION_CACHE_KEY);
+    }
+    var freshToken = LrcShare.fetchSession(config);
+    if (freshToken) {
+      response = LrcShare.getWithSession(path, params, config, freshToken);
+    }
+  }
+
+  return response;
 };
 
 // ---- 目录快照（负向预过滤） ----

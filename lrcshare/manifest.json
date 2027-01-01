@@ -1,8 +1,8 @@
 {
   "id": "com.lrcshare.source",
   "name": "LrcShare",
-  "versionCode": 14,
-  "versionName": "1.7.0",
+  "versionCode": 15,
+  "versionName": "1.7.1",
   "author": "X2ISPANDA",
   "description": "@plugin.description",
   "apiVersion": 5,

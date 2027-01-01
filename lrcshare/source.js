@@ -94,8 +94,7 @@ function mapSong(item, request) {
   };
 }
 
-/** 拉取 /v1/song/:id 补全打标字段：词曲作者、音轨、备注、歌词 */
-function enrichSong(song, config, separator) {
+/** 拉取 /v1/song/:id 补全打标字段：词曲作者、音轨、备注、歌词 */function enrichSong(song, config, separator) {
   var trackId = song.internal && song.internal.lrcshare_id;
   if (!trackId) return;
 
@@ -130,6 +129,23 @@ function enrichSong(song, config, separator) {
     }
     if (detail.lrc) {
       fields.lyrics = detail.lrc;
+    }
+    // 歌词版本清单：每个数据库投稿版本一条（TTML 派生出的 enhanced/verbatim 没有 id，不算独立版本）。
+    // 宿主 internal 是 Map<String,String>，只能放字符串，故存 JSON 串；searchSongs 据此把多版本拆成多条结果
+    if (Array.isArray(detail.lyric_versions) && detail.lyric_versions.length) {
+      var versions = [];
+      for (var vi = 0; vi < detail.lyric_versions.length; vi++) {
+        var lv = detail.lyric_versions[vi];
+        if (!lv || !lv.id) continue;
+        versions.push({
+          id: String(lv.id),
+          format: String(lv.format || ""),
+          source: String(lv.source || ""),
+          isPrimary: lv.is_primary === true,
+          comment: String(lv.comment || "")
+        });
+      }
+      if (versions.length) song.internal.versions = JSON.stringify(versions);
     }
     // 多语言版本结构化数据缓存到 internal（getLyrics 阶段直接复用，避免二次请求）
     if (detail.lyric_lines && detail.lyric_lines.versions && detail.lyric_lines.versions.length) {
@@ -174,6 +190,54 @@ function catalogAllows(config, keyword, title, artist) {
   return false;
 }
 
+/**
+ * 按歌词版本拆条（一个版本一条结果）。
+ * 宿主 Lyrico 没有「点进去选歌词版本」的界面（歌曲搜索取 `getLyricsCandidates(song).firstOrNull()`，
+ * 歌词搜索走 searchSongs），所以要让两个投稿版本都能被选中，只能在搜索结果里各占一条：
+ *   id = `<songId>~<versionId>`，标题/艺术家/专辑一律不动（打标用的 fields.title 保持原名）。
+ * 单版本歌原样返回；多版本歌的署名（fields.comment）跟随各自版本，选中哪版就署谁。
+ */
+function expandVersions(songs) {
+  var out = [];
+  for (var i = 0; i < songs.length; i++) {
+    var song = songs[i];
+    var list = [];
+    if (song.internal && song.internal.versions) {
+      try { list = JSON.parse(song.internal.versions) || []; } catch (e) { list = []; }
+    }
+    if (list.length <= 1) {
+      if (song.internal && song.internal.versions) delete song.internal.versions;
+      out.push(song);
+      continue;
+    }
+    for (var j = 0; j < list.length; j++) {
+      var v = list[j];
+      var item = {
+        id: String(song.id) + "~" + String(v.id),
+        title: song.title,
+        artist: song.artist,
+        album: song.album,
+        date: song.date,
+        duration: song.duration,
+        picUrl: song.picUrl,
+        fields: {},
+        internal: {
+          lrcshare_id: (song.internal && song.internal.lrcshare_id) ? String(song.internal.lrcshare_id) : String(song.id),
+          version_id: String(v.id)
+        }
+      };
+      if (song.trackNumber) item.trackNumber = song.trackNumber;
+      for (var k in song.fields) {
+        if (Object.prototype.hasOwnProperty.call(song.fields, k)) item.fields[k] = song.fields[k];
+      }
+      // 署名跟随版本，而不是沿用默认版本的署名
+      if (v.comment) item.fields.comment = v.comment;
+      out.push(item);
+    }
+  }
+  return out;
+}
+
 export function searchSongs(request) {
   try {
     var config = LrcShare.getConfig(request);
@@ -213,7 +277,8 @@ export function searchSongs(request) {
       }
     }
 
-    return songs;
+    // 多版本歌按歌词版本拆成多条（单版本原样返回；顺序沿用 API 的 is_primary 优先序）
+    return expandVersions(songs);
   } catch (e) {
     Platform.log.error("LrcShare", Platform.i18n.t("error.searchSongsFailed", String(e && e.message ? e.message : e)));
     return [];
@@ -393,18 +458,38 @@ function buildStructuredFromVersions(lyricLines, fields, song) {
   return out;
 }
 
+/** 给请求参数补 lyric_version_id（圈定单个歌词版本，格式转换仍由 API 完成） */
+function withVersion(params, versionId) {
+  if (!versionId) return params;
+  var out = {};
+  for (var k in params) {
+    if (Object.prototype.hasOwnProperty.call(params, k)) out[k] = params[k];
+  }
+  out.lyric_version_id = versionId;
+  return out;
+}
+
 /** 单首歌 → 结构化歌词（优先多语言 versions；回退 raw LRC 解析） */
 function getLyricsForSong(request, song) {
   var internal = song.internal || {};
   var fields = song.fields || {};
-  var trackId = internal.lrcshare_id || song.id || "";
+  // 拆条后 id 形如 `<songId>~<versionId>`：宿主不回传 internal 时也能从 id 还原版本
+  var songIdRaw = String(song.id || "");
+  var versionId = String(internal.version_id || "");
+  var sep = songIdRaw.indexOf("~");
+  if (sep > 0) {
+    if (!versionId) versionId = songIdRaw.slice(sep + 1);
+    songIdRaw = songIdRaw.slice(0, sep);
+  }
+  var trackId = String(internal.lrcshare_id || songIdRaw || "");
   var config = LrcShare.getConfig(request);
 
-  // 优先：多语言结构化（搜索阶段 enrich 已缓存 internal.lyric_lines；未缓存则此处再拉一次）
-  var lyricLines = internal.lyric_lines || null;
+  // 优先：多语言结构化（搜索阶段 enrich 已缓存 internal.lyric_lines；未缓存则此处再拉一次）。
+  // 指定版本时不复用缓存——缓存是整首歌合并后的结构，必须按版本重新取
+  var lyricLines = versionId ? null : (internal.lyric_lines || null);
   if (!lyricLines && trackId) {
     try {
-      var resp = LrcShare.get("/song/" + encodeURIComponent(trackId), { lyric_lines: "1" }, config);
+      var resp = LrcShare.get("/song/" + encodeURIComponent(trackId), withVersion({ lyric_lines: "1" }, versionId), config);
       lyricLines = resp && resp.data && resp.data.lyric_lines;
     } catch (e) {
       lyricLines = null;
@@ -416,7 +501,7 @@ function getLyricsForSong(request, song) {
     // 旧版宿主忽略未知字段不受影响）。拉取失败不阻断 structured 返回
     if (structured && trackId) {
       try {
-        var detailResp = LrcShare.get("/song/" + encodeURIComponent(trackId), {}, config);
+        var detailResp = LrcShare.get("/song/" + encodeURIComponent(trackId), withVersion({}, versionId), config);
         var versionList = (detailResp && detailResp.data && detailResp.data.lyric_versions) || [];
         for (var vi = 0; vi < versionList.length; vi++) {
           if (versionList[vi].format === "ttml" && versionList[vi].ttml_text) {
@@ -436,7 +521,7 @@ function getLyricsForSong(request, song) {
   if (!lrcText) {
     if (!trackId) return null;
     try {
-      var response = LrcShare.get("/song/" + encodeURIComponent(trackId), {}, config);
+      var response = LrcShare.get("/song/" + encodeURIComponent(trackId), withVersion({}, versionId), config);
       var detail = response && response.data;
       if (!detail || !detail.lrc) return null;
       lrcText = detail.lrc;
